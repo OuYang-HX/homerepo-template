@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-INDEX = REPO_ROOT / "personal" / "repos" / "README.md"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+INDEX = REPO_ROOT / "repos" / "README.md"
 LOCAL_PATHS = REPO_ROOT / ".local" / "project-paths.json"
 LEGACY_LOCAL_PATHS = REPO_ROOT / "local" / "project-paths.json"
 
@@ -36,7 +36,7 @@ def markdown_cells(line):
 def read_catalog():
     """Read the routing catalog from its Markdown table."""
     if not INDEX.exists():
-        raise ResolveError("personal project index is missing; create personal/repos/ and copy the table from shared/repos/projects.example.md to personal/repos/README.md before registering projects")
+        raise ResolveError("personal project index is missing; create repos/ and copy the table from shared/tools/projects/projects.example.md to repos/README.md before registering projects")
     try:
         lines = INDEX.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError) as exc:
@@ -170,7 +170,7 @@ def resolve(project_id, target=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("project", help="project ID from personal/repos/README.md")
+    parser.add_argument("project", help="project ID from repos/README.md")
     parser.add_argument("--target", help="named target (defaults to default_target)")
     parser.add_argument("--route", action="store_true", help="print indexed machine and path without local validation")
     args = parser.parse_args()

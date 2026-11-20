@@ -1,13 +1,15 @@
 # Home Repo
 
-从仓库根目录启动 Agent。模板维护通用方法，每个人在自己的仓库积累项目资料和经验。
+从仓库根启动 Agent，按问题直接打开相应入口。
 
-| 目录 | 放什么 |
+| 要做什么 | 去哪里 |
 | --- | --- |
-| [shared/](shared/) | 通用[规则](shared/rules/README.md)、[技能](shared/skills/README.md)、[工作流](shared/workflows/code-review.md)和[研究依据](shared/research/README.md)，随模板更新。 |
-| `personal/` | 自己的项目表、技能、Wiki、任务、随手记和环境说明。按需建目录，可提交到自己的仓库。 |
-| `.local/` | 仅留在本机的路径覆盖、凭据和私密记录，Git 忽略。 |
+| 查经验、写知识笔记、看复盘 | `wiki/README.md`，按问题索引到 `wiki/` 内的原文 |
+| 找项目在哪台机器、哪个目录 | `repos/README.md`；首次登记可用[项目表示例](shared/tools/projects/projects.example.md) |
+| 随手记下没有任务归属的问题 | `inbox/`，每个会话单独一份 |
+| 使用通用方法 | [规则](shared/rules/README.md)、[技能](shared/skills/README.md)、[设计依据](shared/research/README.md) |
+| 使用个人配置或接续工作 | `personal/` 下的技能、任务、环境说明和个人约定 |
 
-首次使用可按[项目索引示例](shared/repos/README.md)登记工作目录。需要配置 Git 时使用[手动初始化](shared/agent-config/README.md)。
+模板更新 `shared/` 和根入口文件。其余工作资料由使用者维护，本机私密资料放在被 Git 忽略的 `.local/`。首次配置 Git 可使用[手动引导](shared/agent-config/README.md)。
 
-从 `template` 分支克隆的副本用 `git pull --rebase` 更新。若已将模板仓设为 `upstream`，用 `git pull --rebase upstream template`。旧版曾直接改过模板文件的，可在新目录克隆，将自己的内容复制到 `personal/`，核对完成前保留旧目录。
+从 `template` 克隆的副本用 `git pull --rebase` 更新。若模板仓设为 `upstream`，用 `git pull --rebase upstream template`。从旧布局升级且已有个人资料时，按[一次性迁移说明](shared/docs/home-repo.md#旧布局迁移)整理。

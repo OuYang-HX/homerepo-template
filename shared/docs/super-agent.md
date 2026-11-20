@@ -1,6 +1,6 @@
 # Home Repo 作为 Super Agent 工作目录
 
-从 Home Repo 发起会话。主 Agent 掌握跨仓任务和资料的位置，需要工程上下文时进入项目，需要独立执行时按 [开发协作](../rules/development.md) 委派。个人任务记录见 `personal/tasks/`。设计来源及适用边界见 [调研记录](../research/home-repo-design-evidence.md)。
+从 Home Repo 发起会话。主 Agent 掌握跨仓任务和资料的位置，需要工程上下文时进入项目，需要独立执行时按 [开发协作](../rules/development.md) 委派。需要跨会话接续的工作在 `personal/tasks/` 记下目标和完成条件，派工时补上工作树、当前阶段和所需技能。设计来源及适用边界见 [调研记录](../research/home-repo-design-evidence.md)。
 
 ## 多个会话同时工作
 
@@ -8,7 +8,7 @@
 
 ## 派工
 
-1. **确定工作位置。** 先查根目录 `personal/repos/README.md`；初次使用按 [项目导航说明](../repos/README.md) 创建个人索引。使用 `python3 shared/repos/resolve.py my-project --route` 查询路由。无项目的个人资料整理写入 `personal/`。
+1. **确定工作位置。** 先查根目录 `repos/README.md`；初次使用按 [项目导航说明](../tools/projects/README.md) 创建个人索引。使用 `python3 shared/tools/projects/resolve.py my-project --route` 查询路由。无项目的个人资料整理写入 `personal/`。
 2. **选择当前阶段。** 有个人任务书 (`personal/tasks/`)就用其中的阶段说明；有成熟做法就引用对应工作流，例如[审查现有改动](../workflows/code-review.md)。只选完成这一阶段需要的规则和技能，普通任务可用空技能清单。有具体缺口时再补充。
 3. **启动执行者。** 交代工作目标、允许改动的范围、工作目录、所选规则或 `SKILL.md` 以及验收条件。共享记录里的技能路径相对 Home Repo；派工时以**执行主机自己的 Home Repo 根**拼成绝对路径。项目规则从目标工作树读取。执行者在目标工作目录使用本机已配置的权限，操作范围以原任务的授权为限。
 4. **按运行时能力缩小可见目录。** 启动入口支持过滤时只展示所选集合，支持空集合时也可传空。只有点名或预加载能力时，直接传所选文件并说明何时使用；其他已发现的技能仍可能可见。若父会话已展开完整目录，派工时优先用精简的任务交接。
@@ -18,4 +18,4 @@
 
 克隆仓库后，从 Home Repo 根启动惯用的 Agent，由 [AGENTS.md](../../AGENTS.md) 或客户端入口进入。仓内自有技能可直接按文件路径读取。工具运行环境和账户按实际任务配置。
 
-从 `personal/repos/README.md` 选择已有工作位置。开发机换址时更新个人索引，本机私有路径可另设覆盖。私密资料从自己的备份恢复到 `.local/`。跨仓库的个人忽略习惯可从 [Git 忽略模板](../agent-config/README.md) 恢复。需要在 Home Repo 之外直接启动会话时，可在客户端已有的用户级指引中引用本仓的[记录规则](../rules/learning.md)。
+从 `repos/README.md` 选择已有工作位置。开发机换址时更新个人索引，本机私有路径可另设覆盖。私密资料从自己的备份恢复到 `.local/`。跨仓库的个人忽略习惯可从 [Git 忽略模板](../agent-config/README.md) 恢复。需要在 Home Repo 之外直接启动会话时，可在客户端已有的用户级指引中引用本仓的[记录规则](../rules/learning.md)。

@@ -8,6 +8,7 @@
 /.notes/
 /.workbuddy/memory/
 /.agents/skills/
+/.agents/project.json
 /.gemini/skills/
 /.gwf.json
 /worktree.md
@@ -45,3 +46,6 @@ __pycache__/
 # as the installer-compatible location for the target system's host.nix.
 /systems/nixos/local/
 /systems/nixos/hardware-configuration.nix
+/personal/systems/nixos/local/
+/personal/systems/nixos/hardware-configuration.nix
+/personal/wiki/archive/

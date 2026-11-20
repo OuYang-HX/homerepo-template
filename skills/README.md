@@ -2,9 +2,9 @@
 
 本项目遵循标准的 Agent Skills 目录规范，每个技能为一个独立子目录，包含 `SKILL.md` 及所需的细则库（`references/`）和脚本（`scripts/`）。
 
-自有技能在此维护一份，克隆后直接读取所选目录的 `SKILL.md`。主会话按工作阶段选取需要的技能，具体交接方式见 [子会话交接](../docs/super-agent.md#派工)。第三方插件及其技能按原来源管理。
+已知名称时直接打开 `skills/<名称>/SKILL.md`。要查看当前仓库有哪些技能，在根目录运行 `ls skills/*/SKILL.md`，结果也包含自己后来添加的技能。派工时只传本阶段用到的技能，见[子会话交接](../docs/super-agent.md#派工)。
 
-## 技能列表
+## 模板自带的技能
 
 | 技能名称 | 说明 | 路径 |
 | :--- | :--- | :--- |
@@ -18,7 +18,7 @@
 | **`git-commit-reorg`** | Git 提交历史重排与整理技能（双备份+树等价验证） | [`git-commit-reorg/`](git-commit-reorg/SKILL.md) |
 | **`agent-skill-workflow-dev`** | Agent / Skill / Workflow 开发规范与质量自查 | [`agent-skill-workflow-dev/`](agent-skill-workflow-dev/SKILL.md) |
 
-在目标工作树可以直接运行仓内的 [gwf 命令](git-worktree-flow/scripts/gwf.py)，例如 `python3 /path/to/shared/skills/git-worktree-flow/scripts/gwf.py status`。
+在目标工作树可以直接运行仓内的 [gwf 命令](git-worktree-flow/scripts/gwf.py)，例如 `python3 /path/to/skills/git-worktree-flow/scripts/gwf.py status`。
 
 ## 规范说明
 

@@ -10,8 +10,8 @@ import sys
 import tempfile
 
 
-ROOT = Path(__file__).resolve().parent.parent.parent
-TEMPLATE = ROOT / "shared" / "agent-config" / "config" / "gitignore-global"
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = ROOT / "agent-config" / "config" / "gitignore-global"
 
 
 def git(*args):

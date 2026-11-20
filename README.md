@@ -1,15 +1,16 @@
 # Home Repo
 
-从仓库根启动 Agent，按问题直接打开相应入口。
+从这里启动 Agent，实际开发进入对应项目的工作树。
 
-| 要做什么 | 去哪里 |
+| 要做什么 | 直接入口 |
 | --- | --- |
-| 查经验、写知识笔记、看复盘 | `wiki/README.md`，按问题索引到 `wiki/` 内的原文 |
-| 找项目在哪台机器、哪个目录 | `repos/README.md`；首次登记可用[项目表示例](shared/tools/projects/projects.example.md) |
-| 随手记下没有任务归属的问题 | `inbox/`，每个会话单独一份 |
-| 使用通用方法 | [规则](shared/rules/README.md)、[技能](shared/skills/README.md)、[设计依据](shared/research/README.md) |
-| 使用个人配置或接续工作 | `personal/` 下的技能、任务、环境说明和个人约定 |
+| 找项目的执行机器和目录 | `repos/README.md`，也可运行 `python3 repos/resolve.py <项目名> --route` |
+| 查知识、经验和复盘 | `wiki/README.md` |
+| 接续任务或随手记录 | `tasks/`；无任务归属时写 `inbox/` |
+| 提交、检查或修复代码 | [场景规则](rules/README.md)；审查改动时读[代码审查流程](workflows/code-review.md) |
+| 调用技能 | `skills/<名称>/SKILL.md`，按需查看[技能说明](skills/README.md) |
+| 找设计依据或恢复设备配置 | [研究资料](research/README.md)、`systems/`、[首次克隆后的配置](agent-config/README.md) |
 
-模板更新 `shared/` 和根入口文件。其余工作资料由使用者维护，本机私密资料放在被 Git 忽略的 `.local/`。首次配置 Git 可使用[手动引导](shared/agent-config/README.md)。
+个人项目、笔记和技能直接放在相应用途的目录。只留本机的资料放在 Git 忽略的 `.local/`。新仓可从[项目表示例](repos/examples/projects.example.md)开始。
 
-从 `template` 克隆的副本用 `git pull --rebase` 更新。若模板仓设为 `upstream`，用 `git pull --rebase upstream template`。从旧布局升级且已有个人资料时，按[一次性迁移说明](shared/docs/home-repo.md#旧布局迁移)整理。
+从 `template` 克隆的副本用 `git pull --rebase` 更新。若模板仓设为 `upstream`，用 `git pull --rebase upstream template`。旧布局中已有的个人文件见[迁移说明](docs/home-repo.md#旧布局迁移)。

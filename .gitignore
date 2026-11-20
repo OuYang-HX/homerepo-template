@@ -1,6 +1,19 @@
-# Private per-machine material
-/.local/
+# Machine-local inventory, private logs, and unclassified drafts
+# Legacy path protection is retained for compatibility; active private data lives in /.local/.
 /local/
+/.local/
+/wiki/archive/
+
+# Agent runtime state and worktree metadata
+/.notes/
+/.workbuddy/memory/
+/.agents/skills/
+/.gemini/skills/
+/.gwf.json
+/worktree.md
+/worktree-*.md
+
+# Local configuration and credential files
 .env
 .env.*
 !.env.example
@@ -8,13 +21,27 @@
 *.key
 *.p12
 *.pfx
+*secret*
+*credential*
+*token*
+*private*
+*machine-map*
+*host-map*
+*ssh-config*
 
-# Per-session state and generated files
-/.notes/
-/worktree.md
-/worktree-*.md
-.DS_Store
+# Generated results, local backups, and caches
+backup/
+backups/
+result/
+results/
+*.bak
+*.backup
+*.tmp
 __pycache__/
 .pytest_cache/
-*.swp
-*.tmp
+.DS_Store
+
+# Machine-specific NixOS settings and generated hardware. Keep systems/nixos/local/
+# as the installer-compatible location for the target system's host.nix.
+/systems/nixos/local/
+/systems/nixos/hardware-configuration.nix

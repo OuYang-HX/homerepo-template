@@ -1,12 +1,18 @@
 # 首次克隆后的手动初始化
 
-从仓库根目录选择客户端入口：
+在 Home Repo 根目录选择一个入口。日常会话从根目录启动，配置这台设备时才进入 `agent-config/`。
 
-| 客户端 | 启动方式 | 手动操作 |
+| 客户端 | 从仓库根启动 | 用户手动输入 |
 | --- | --- | --- |
-| Codex CLI | `codex -C agent-config` | 在 `/skills` 中选择 `home-init`，或输入 `$home-init` |
-| Claude Code | `cd agent-config` 后运行 `claude` | 输入 `/home-init` |
+| Codex CLI | `codex -C agent-config` | 在 `/skills` 中选 `home-init`，或输入 `$home-init` |
+| Claude Code | `cd agent-config` 后运行 `claude` | `/home-init` |
 
-两个入口共用[手动初始化流程](.agents/skills/home-init/SKILL.md)。默认只预览；用户选择应用后，脚本才会修改用户级 Git 配置和全局忽略文件。已有忽略规则会保留；已设置的 rerere 值也会保留。
+命令预览差异、应用本机 Git 用户配置并回读。只想查看时，在命令后注明「仅预览」。引导补齐全局忽略模板，保留已有规则的优先级。尚未配置的 `rerere.enabled` 和 `rerere.autoupdate` 设为 `true`，让 Git 记住冲突解法并在再次匹配时更新暂存区。已有显式设置（包括 `false`）沿用原值。
 
-`config/gitignore-global` 是可选的全局忽略规则起始模板。先查看 `git config --global --path --get core.excludesFile`；未配置时通常使用 `$XDG_CONFIG_HOME/git/ignore` 或 `~/.config/git/ignore`。按需合并模板中缺少的规则。
+两个入口共用一份引导。以后新增 Agent 配置时，在这份手动流程里列出具体设置和作用范围。
+
+## Git 全局忽略配置
+
+[gitignore-global](config/gitignore-global) 是跨仓库使用的个人忽略模板，包含编辑器临时文件、GWF 台账和 `.notes/` 等规则。[Home Repo 自己的忽略规则](../.gitignore) 随仓库生效。
+
+换机时，用 `git config --global --path --get core.excludesFile` 查看已配置的文件。未设置时，Git 默认读取 `$XDG_CONFIG_HOME/git/ignore`（通常是 `~/.config/git/ignore`）。目标文件已有内容就按需合并缺少的规则；尚无文件时可将模板复制过去。

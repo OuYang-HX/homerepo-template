@@ -1,11 +1,14 @@
-# 场景规则
+# 细分规则
 
-| 当前操作 | 读取 |
+只读当前操作涉及的规则。新增场景在此登记。
+
+| 当前工作 | 查阅 |
 | --- | --- |
-| 找项目或选执行机器 | [项目导航](project-routing.md) |
-| 多人协作、派工 | [开发协作](development.md) |
-| 审查或修复改动 | [代码检查](code-review.md) · [故障修复](code-fix.md) |
-| 提交、验证与交付 | [Git 提交](git-commit.md) · [验证与交付](delivery.md) |
-| 复盘现场问题、维护知识 | [复盘](learning.md) · [知识笔记](knowledge-notes.md) |
-
-把新增规则放在能覆盖该场景的最窄范围，普遍适用的原则才进入根指引。
+| 找项目、克隆或进入工作树 | [项目导航](project-routing.md) |
+| 开发任务、批量代码取证、协调执行者 | [开发协作](development.md) |
+| 准备 Git 提交，整理混合改动 | [Git 提交](git-commit.md) |
+| 代码审查、审计、核实结论 | [代码检查](code-review.md) · [审查工作流](../workflows/code-review.md) |
+| 修复问题、回归或恢复 | [故障修复](code-fix.md) |
+| 验证、发布、回读或业务核验 | [验证与交付](delivery.md) |
+| 记录问题、复盘、更新长期规则 | [复盘与规则更新](learning.md) |
+| 新增或整理可复用的 Wiki、研究和复盘笔记 | [知识笔记的标签、别名与链接](knowledge-notes.md) |

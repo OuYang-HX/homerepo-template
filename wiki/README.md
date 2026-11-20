@@ -1,5 +1,10 @@
-# 知识索引
+# 知识与资料
 
-把反复会用到的经验整理到这里，用问题做索引入口。新笔记按[知识笔记约定](../rules/knowledge-notes.md)添加标签和来源链接。查找时可从标签、项目名或现象开始，例如在根目录执行 `git grep -il '关键词' -- wiki/ research/`。
+| 问题 | 入口 |
+| --- | --- |
+| 如何记录证据和验证边界？ | [跨项目工作原则](working-principles.md) |
+| 怎样验证移动网页的布局和中文渲染？ | [浏览器验收经验](obscura-browser-qa.md) |
+| 为什么按阶段选技能、怎样查资料？ | [设计依据](../research/README.md) |
+| 上次做到了哪里？ | [任务](../tasks/README.md) · [随手记](../inbox/README.md) · [复盘](reviews/README.md) |
 
-[已整理的复盘](reviews/README.md) · [研究记录](../research/README.md)
+新增笔记按[知识笔记约定](../rules/knowledge-notes.md)写标签和相对链接。查找时从问题或标签入手，再读命中小节。

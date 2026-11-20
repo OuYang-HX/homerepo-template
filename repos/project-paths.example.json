@@ -1,0 +1,7 @@
+{
+  "projects": {
+    "example-app": {
+      "default": "src/example-app"
+    }
+  }
+}

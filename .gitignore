@@ -1,0 +1,20 @@
+# Private per-machine material
+/.local/
+/local/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Per-session state and generated files
+/.notes/
+/worktree.md
+/worktree-*.md
+.DS_Store
+__pycache__/
+.pytest_cache/
+*.swp
+*.tmp

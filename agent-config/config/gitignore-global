@@ -1,0 +1,19 @@
+# Starter Git ignore rules for user-level use across repositories.
+
+# Common temporary files
+.DS_Store
+*.swp
+*~
+
+# Agent local settings
+.claude/settings.local.json
+
+# Local development notes
+.notes/
+worktree.md
+worktree-*.md
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo

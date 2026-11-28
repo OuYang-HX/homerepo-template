@@ -19,6 +19,7 @@ else:
     import maintain
 
 MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+UNMERGED_NOTE_REASON = "散件仍有 Git 合并冲突，请核对双方后完成合并"
 
 
 def _signature(st):
@@ -60,8 +61,8 @@ def _read_regular(path: Path):
     return data, signature
 
 
-def _closed_archive_candidate(root: Path, month: str, path: Path):
-    """Return (byte snapshot, source signature, status) for a safe file."""
+def _closed_archive_candidate(root: Path, month: str, path: Path, unmerged: set[str]):
+    """Return a byte snapshot and signature, or a skip/error status or visible issue reason."""
     if path.suffix.lower() != ".md":
         return None, None, "skip"
     try:
@@ -81,10 +82,20 @@ def _closed_archive_candidate(root: Path, month: str, path: Path):
         obj, body = receipt
         if obj["closed"][:7] != month:
             return None, None, "error"
-        destination = maintain.receipt_destination(root, obj)
+        try:
+            destination = maintain.receipt_destination(root, obj)
+        except maintain.MissingDestination as exc:
+            # The receipt validator has already checked this path's visibility.
+            if exc.relative_path not in unmerged:
+                raise
+            destination = root / exc.relative_path
         if destination == path:
             return None, None, "error"
-        if maintain.linked_reference(root, path) or maintain.has_relative_link(body):
+        if destination is not None:
+            target_rel = destination.relative_to(root).as_posix()
+            if target_rel in unmerged:
+                return None, None, f"收尾去向 {target_rel} 仍有 Git 合并冲突，请核对后完成合并"
+        if maintain.linked_reference(root, path, unmerged) or maintain.has_relative_link(body):
             return None, None, "skip"
         return data, signature, "ok"
     except (OSError, ValueError, KeyError, TypeError):
@@ -347,7 +358,7 @@ def verify_all_archives(root: Path) -> tuple[int, list[str]]:
     return len(months), errors
 
 
-def _compact_month(root: Path, month_dir: Path, month: str, counts: dict, zip_checked=None):
+def _compact_month(root: Path, month_dir: Path, month: str, counts: dict, zip_checked, unmerged, path_issues):
     archive_dir = month_dir.parent
     zip_path = archive_dir / f"{month}.zip"
     try:
@@ -361,11 +372,16 @@ def _compact_month(root: Path, month_dir: Path, month: str, counts: dict, zip_ch
     for path in sorted(month_dir.iterdir(), key=lambda p: p.name):
         if path.is_symlink() or not path.is_file() or path.suffix.lower() != ".md":
             continue
-        data, signature, status = _closed_archive_candidate(root, month, path)
+        if path.relative_to(root).as_posix() in path_issues:
+            counts["skipped"] += 1
+            continue
+        data, signature, status = _closed_archive_candidate(root, month, path, unmerged)
         if status == "error":
             counts["errors"] += 1
             continue
         if status != "ok":
+            if status != "skip":
+                path_issues[path.relative_to(root).as_posix()] = status
             counts["skipped"] += 1
             continue
         originals.append((path, data, signature))
@@ -484,7 +500,7 @@ def _compact_month(root: Path, month_dir: Path, month: str, counts: dict, zip_ch
         # Originals are intentionally left in place on every archive or I/O error.
 
 
-def compact_archives(root: Path) -> dict[str, int | list[str]]:
+def compact_archives(root: Path) -> dict[str, int | list[str] | dict[str, str]]:
     """Compact eligible past-month archives; caller must hold maintain.locked(root).
 
     The private cursor tracks the last audited month and unresolved errors.
@@ -509,11 +525,22 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
         counts["audit_errors"].append(f"{AUDIT_STATE_REL}: 状态无法安全读取或写入 ({exc})")
     recorded_paths = [item["path"] for item in state["errors"]] if state is not None else []
     index_available = True
+    path_issues = {}
     try:
         path_issues, unreadable = _archive_path_issues(root, current_month, recorded_paths)
+        unmerged = maintain._unmerged_paths(root)
+        # A maintainer may have removed the worktree copy before staging a resolution.
+        for rel in unmerged:
+            path = Path(rel)
+            parts = path.parts
+            if (len(parts) == 4 and parts[:2] == ("inbox", "archive") and path.suffix.lower() == ".md"
+                    and _valid_past_month(parts[2], current_month)
+                    and not maintain._has_symlink_ancestor(root, root / path)
+                    and not maintain.is_private_or_ignored(root, rel)):
+                path_issues[rel] = UNMERGED_NOTE_REASON
     except OSError:
         index_available = False
-        path_issues, unreadable = {}, True
+        unreadable = True
     if unreadable:
         counts["errors"] += 1
         counts["audit_errors"].append("inbox/archive: 无法核对已知月包是否缺失")
@@ -536,7 +563,7 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
             continue
         counts["months"] += 1
         try:
-            _compact_month(root, month_dir, month, counts, zip_checked)
+            _compact_month(root, month_dir, month, counts, zip_checked, unmerged, path_issues)
         except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, EOFError, zlib.error, NotImplementedError):
             counts["errors"] += 1
 
@@ -601,6 +628,8 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
     indexed_errors = {f"{rel}: {reason}" for rel, reason in path_issues.items()}
     counts["errors"] += len(indexed_errors.difference(counts["audit_errors"]))
     counts["audit_errors"] = sorted(set(counts["audit_errors"]) | indexed_errors)
+    if path_issues:
+        counts["path_issues"] = path_issues
     return counts
 
 

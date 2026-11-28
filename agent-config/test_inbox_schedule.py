@@ -1,5 +1,6 @@
 """Exercise the launchd CLI with a temporary HOME and an in-memory service."""
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 import importlib.util
 import io
 import os
@@ -8,6 +9,7 @@ import plistlib
 import shlex
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -29,6 +31,8 @@ class ScheduleTest(unittest.TestCase):
         stack.enter_context(patch.object(self.schedule.sys, "platform", "darwin"))
         stack.enter_context(patch.object(self.schedule.sys, "executable", str(self.python)))
         stack.enter_context(patch.object(self.schedule.os, "getuid", return_value=501, create=True))
+        if os.name == "nt":
+            stack.enter_context(patch.object(self.schedule, "schedule_lock", return_value=nullcontext()))
         stack.enter_context(patch.object(self.schedule, "__file__", str(self.repo / "agent-config" / source.name)))
         self.plist = home / "Library" / "LaunchAgents" / "com.test-account.homerepo.inbox-maintain.plist"
         self.label = self.plist.stem
@@ -118,15 +122,43 @@ class ScheduleTest(unittest.TestCase):
         self.assertTrue(all(call.args[0] == "print" for call in self.control.call_args_list))
 
     def test_uninstall_loaded_previous_job_with_missing_plist(self):
-        old_repo = self.root / "missing checkout"
-        self.seed(self.python, old_repo)
+        old_python = self.root / "old python"
+        old_repo = self.root / "user's missing checkout"
+        self.seed(old_python, old_repo)
         self.plist.unlink()
+        status = self.run_cli("status")
+        self.assertIn("plist: 不存在", status)
+        self.assertIn("launchd: 已加载", status)
+        command = next(line for line in status.splitlines() if line.startswith("python3 "))
+        args = shlex.split(command)[2:]
+        self.assertEqual(args, ["uninstall", "--previous-paths", str(old_python), str(old_repo)])
+        self.run_cli("install", expected_code=2)
         self.run_cli("uninstall", expected_code=2)
         self.assertIsNotNone(self.job)
-        self.run_cli("uninstall", "--previous-paths", self.python, old_repo)
+        self.assertFalse(self.plist.exists())
+        self.run_cli(*args)
         self.assertIsNone(self.job)
         self.assertFalse(self.plist.exists())
-        self.assertIn("未安装", self.run_cli("uninstall"))
+        self.run_cli("install")
+        self.assertEqual(self.job, plistlib.loads(self.plist.read_bytes()))
+        self.assertIn("plist: 一致", self.run_cli("status"))
+
+    def test_missing_plist_does_not_offer_uninstall_for_another_job(self):
+        self.seed(self.python, self.repo)
+        self.plist.unlink()
+        self.loaded_path = self.root / "another.plist"
+        self.run_cli("status", expected_code=2)
+        self.loaded_path = self.plist
+        self.job["ProgramArguments"][1] = str(self.root / "different.py")
+        self.run_cli("status", expected_code=2)
+        self.assertTrue(all(call.args[0] == "print" for call in self.control.call_args_list))
+
+    def test_install_restores_missing_plist_for_current_job(self):
+        self.seed(self.python, self.repo)
+        self.plist.unlink()
+        self.assertIn("已恢复 plist", self.run_cli("install"))
+        self.assertEqual(plistlib.loads(self.plist.read_bytes()), self.job)
+        self.assertEqual([call.args[0] for call in self.control.call_args_list], ["print"])
 
     def test_previous_paths_do_not_authorize_different_job_or_settings(self):
         old_repo = self.root / "old repo"
@@ -161,6 +193,76 @@ class ScheduleTest(unittest.TestCase):
                 self.assertEqual(self.plist.read_bytes(), snapshot)
                 self.assertIsNotNone(self.job)
         self.assertTrue(all(call.args[0] == "print" for call in self.control.call_args_list))
+
+    def test_bootstrap_and_bootout_can_retry(self):
+        def fail_change(command, *args):
+            if command == "print":
+                return self.launchctl(command, *args)
+            return subprocess.CompletedProcess(args, 5, "temporary failure")
+
+        self.control.side_effect = fail_change
+        self.run_cli("install", expected_code=2)
+        self.assertFalse(self.plist.exists())
+        self.assertIsNone(self.job)
+        self.control.side_effect = self.launchctl
+        self.run_cli("install")
+        snapshot = self.plist.read_bytes()
+        self.control.side_effect = fail_change
+        self.run_cli("uninstall", expected_code=2)
+        self.assertEqual(self.plist.read_bytes(), snapshot)
+        self.assertEqual(self.job, plistlib.loads(snapshot))
+        self.control.side_effect = self.launchctl
+        self.run_cli("uninstall")
+        self.assertIsNone(self.job)
+        self.assertFalse(self.plist.exists())
+        self.assertIn("未安装", self.run_cli("uninstall"))
+
+    @unittest.skipUnless(os.name == "posix", "requires flock")
+    def test_install_racing_another_change_keeps_plist_and_job_in_sync(self):
+        import fcntl
+
+        real_flock = fcntl.flock
+        for command in ("install", "uninstall"):
+            with self.subTest(command=command):
+                self.job = None
+                self.plist.unlink(missing_ok=True)
+                bootstrap_started, resume_bootstrap = threading.Event(), threading.Event()
+
+                def observe_lock(fd, operation):
+                    try:
+                        return real_flock(fd, operation | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        resume_bootstrap.set()
+                        return real_flock(fd, operation)
+
+                def launchctl(action, *args):
+                    if action == "bootstrap":
+                        if not bootstrap_started.is_set():
+                            bootstrap_started.set()
+                            self.assertTrue(resume_bootstrap.wait(5))
+                        if self.job is not None:
+                            return subprocess.CompletedProcess(args, 5, "Service already loaded")
+                    return self.launchctl(action, *args)
+
+                self.control.side_effect = launchctl
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(fcntl, "flock", observe_lock))
+                    stack.enter_context(redirect_stdout(io.StringIO()))
+                    stack.enter_context(redirect_stderr(io.StringIO()))
+                    pool = stack.enter_context(ThreadPoolExecutor(1))
+                    first_install = pool.submit(self.schedule.main, ["install"])
+                    try:
+                        self.assertTrue(bootstrap_started.wait(5))
+                        self.assertEqual(self.schedule.main([command]), 0)
+                    finally:
+                        # Also releases the first call if an unlocked contender finished.
+                        resume_bootstrap.set()
+                    self.assertEqual(first_install.result(timeout=5), 0)
+                if command == "install":
+                    self.assertEqual(self.job, plistlib.loads(self.plist.read_bytes()))
+                else:
+                    self.assertIsNone(self.job)
+                    self.assertFalse(self.plist.exists())
 
 
 if __name__ == "__main__":

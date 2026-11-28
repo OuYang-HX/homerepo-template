@@ -84,6 +84,27 @@ class InitGitTests(unittest.TestCase):
         self.assertEqual(personal.read_bytes(), first)
         self.assertFalse((self.xdg / "git/ignore").exists())
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX filename bytes")
+    def test_configured_path_preserves_raw_filename_bytes(self):
+        ignore = self.home / "ignore\rfile"
+        self.git("config", "--global", "core.excludesFile", "~/ignore\rfile")
+        self.git("config", "--local", "core.excludesFile", os.fsdecode(b"~/repo\xffignore"))
+        self.init("--apply")
+        self.assertTrue(ignore.is_file())
+        self.assertFalse((self.home / "ignore\nfile").exists())
+        self.git("config", "--local", "--unset", "core.excludesFile")
+        self.git("check-ignore", "--quiet", "other.pyc")
+        self.assertIn("already present", self.init("--check").stdout)
+
+    def test_only_the_selected_global_ignore_path_needs_expansion(self):
+        ignore = self.home / "global.ignore"
+        self.git("config", "--global", "core.excludesFile", "~/global.ignore")
+        self.git("config", "--local", "core.excludesFile", "~no-such-home-init-user/unused")
+        self.init("--apply")
+        self.assertTrue(ignore.is_file())
+        self.git("config", "--local", "--unset", "core.excludesFile")
+        self.git("check-ignore", "--quiet", "other.pyc")
+
     def test_bom_and_existing_rule_priority_survive_prepend_and_repeat(self):
         ignore = self.xdg / "git/ignore"
         original_rules = b"user-only.log\r\n!keep.pyc\r\n"
@@ -98,6 +119,39 @@ class InitGitTests(unittest.TestCase):
         self.assertTrue(first.endswith(original_rules))
         self.init("--apply")
         self.assertEqual(ignore.read_bytes(), first)
+
+    def test_bare_cr_and_escaped_rules_remain_literal(self):
+        ignore = self.xdg / "git/ignore"
+        original = b"unrelated\r*.pyc\r\n\\#user\r\n\\!user\r\n!keep.pyc"
+        ignore.write_bytes(original)
+        self.assertEqual(self.git("check-ignore", "--quiet", "other.pyc", check=False).returncode, 1)
+        self.init("--apply")
+        self.git("check-ignore", "--quiet", "other.pyc")
+        for name in ("#user", "!user"):
+            self.git("check-ignore", "--quiet", name)
+        self.assertEqual(self.git("check-ignore", "--quiet", "keep.pyc", check=False).returncode, 1)
+        first = ignore.read_bytes()
+        self.assertTrue(first.endswith(original))
+        self.assertNotIn(b"\n", first.replace(b"\r\n", b""))
+        self.init("--apply")
+        self.assertEqual(ignore.read_bytes(), first)
+
+    def test_template_bom_and_trailing_spaces_do_not_create_duplicate_rules(self):
+        template = self.repo / "agent-config/config/gitignore-global"
+        template.write_bytes(codecs.BOM_UTF8 + b"# defaults\r\n*.pyc\r\n*.pyo\r\n")
+        ignore = self.xdg / "git/ignore"
+        original = b"*.pyc   \r\n*.pyo\\ \r\n"
+        ignore.write_bytes(original)
+        self.git("check-ignore", "--quiet", "file.pyc")
+        self.git("check-ignore", "--quiet", "file.pyo ")
+        self.assertEqual(self.git("check-ignore", "--quiet", "file.pyo", check=False).returncode, 1)
+        self.assertIn("add 1 missing rule", self.init("--check").stdout)
+        self.assertEqual(ignore.read_bytes(), original)
+        self.init("--apply")
+        self.git("check-ignore", "--quiet", "file.pyo")
+        self.assertEqual(ignore.read_bytes(), b"*.pyo\r\n" + original)
+        self.assertIn("already present", self.init("--apply").stdout)
+        self.assertEqual(ignore.read_bytes(), b"*.pyo\r\n" + original)
 
     def test_dangling_ignore_link_is_reported_before_writing_any_defaults(self):
         ignore = self.xdg / "git/ignore"

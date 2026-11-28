@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import plistlib
@@ -39,11 +40,23 @@ def launchctl(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["/bin/launchctl", *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
-def service_state(domain: str, python: Path, script: Path, plist_path: Path):
+def uses_schedule_arguments(args) -> bool:
+    if not isinstance(args, list) or len(args) != 3 or not all(isinstance(arg, str) for arg in args):
+        return False
+    python, script = map(Path, args[:2])
+    return (
+        python.is_absolute()
+        and script.is_absolute()
+        and script.parts[-2:] == ("inbox", "maintain.py")
+        and args == [str(python), str(script), "run"]
+    )
+
+
+def service_state(domain: str, plist_path: Path, expected_args: list[str], *, inspect_previous: bool = False):
     result = launchctl("print", f"{domain}/{LABEL}")
     if result.returncode:
         if re.search(rf'(?m)^Could not find service "{re.escape(LABEL)}"(?:\s|$)', result.stdout):
-            return False, None, None, result.stdout
+            return None, None
         raise RuntimeError(f"无法查询 launchd 任务：{result.stdout.strip()}")
     output = result.stdout
     # Require launchd's structured ownership fields to match. Substring checks
@@ -54,23 +67,16 @@ def service_state(domain: str, python: Path, script: Path, plist_path: Path):
     block = re.search(r"(?ms)^\s*arguments\s*=\s*\{\s*(.*?)^\s*\}", output)
     args = [] if block is None else [line.strip().strip(',"') for line in block.group(1).splitlines() if line.strip()]
     program = re.search(r"(?m)^\s*program\s*=\s*(.*?)\s*$", output)
-    if program is None or program.group(1).strip('"') != str(python) or args != [str(python), str(script), "run"]:
+    matches_args = args == expected_args or (inspect_previous and uses_schedule_arguments(args))
+    if not matches_args or program is None or program.group(1).strip('"') != args[0]:
         raise RuntimeError(f"launchd 中存在同名 job，但无法确认属于本安装，拒绝操作：{LABEL}")
     match = re.search(r"last exit code\s*=\s*(-?\d+)", output)
-    return True, (int(match.group(1)) if match else None), path_match.group(1).strip('"'), output
+    return args, int(match.group(1)) if match else None
 
 
 def uses_schedule_format(data) -> bool:
     args = data.get("ProgramArguments") if isinstance(data, dict) else None
-    if not isinstance(args, list) or len(args) != 3 or not all(isinstance(arg, str) for arg in args):
-        return False
-    python, script = map(Path, args[:2])
-    return (
-        python.is_absolute()
-        and script.is_absolute()
-        and script.parts[-2:] == ("inbox", "maintain.py")
-        and data == plist_data(python, script)
-    )
+    return uses_schedule_arguments(args) and data == plist_data(Path(args[0]), Path(args[1]))
 
 
 def read_existing(path: Path, expected: dict, *, inspect_previous: bool = False) -> dict | None:
@@ -112,18 +118,29 @@ def require_macos():
         raise RuntimeError("launchd 用户调度仅支持 macOS")
 
 
-def cmd_install(domain: str, python: Path, script: Path, plist_path: Path, expected: dict):
+@contextmanager
+def schedule_lock(*, read_only: bool):
+    import fcntl
+
+    # The home directory is stable across checkouts, including before the first plist exists.
+    fd = os.open(Path.home(), os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def cmd_install(domain: str, plist_path: Path, expected: dict):
     require_macos()
     existed = read_existing(plist_path, expected)
-    loaded, _exit_code, loaded_path, _output = service_state(domain, python, script, plist_path)
+    loaded, _exit_code = service_state(domain, plist_path, expected["ProgramArguments"])
     if loaded:
         if not existed:
-            # The loaded job is ours only when launchctl reports our exact plist
-            # path. Restore that persistent file so login/reboot keeps the job.
-            if loaded_path != str(plist_path):
-                raise RuntimeError("已加载 job 的来源路径不匹配，拒绝接管")
             atomic_write(plist_path, expected)
-        print(f"已加载且配置一致，保持现状：{LABEL}")
+            print(f"任务已加载，已恢复 plist：{plist_path}")
+        else:
+            print(f"已加载且配置一致，保持现状：{LABEL}")
         return
     if not existed:
         atomic_write(plist_path, expected)
@@ -136,10 +153,10 @@ def cmd_install(domain: str, python: Path, script: Path, plist_path: Path, expec
     print(f"plist：{plist_path}")
 
 
-def cmd_uninstall(domain: str, python: Path, script: Path, plist_path: Path, expected: dict):
+def cmd_uninstall(domain: str, plist_path: Path, expected: dict):
     require_macos()
     existed = read_existing(plist_path, expected)
-    loaded, _exit_code, _loaded_path, _output = service_state(domain, python, script, plist_path)
+    loaded, _exit_code = service_state(domain, plist_path, expected["ProgramArguments"])
     if loaded:
         result = launchctl("bootout", f"{domain}/{LABEL}")
         if result.returncode:
@@ -149,21 +166,24 @@ def cmd_uninstall(domain: str, python: Path, script: Path, plist_path: Path, exp
     print("已卸载" if loaded or existed else "未安装")
 
 
-def cmd_status(domain: str, python: Path, script: Path, plist_path: Path, expected: dict):
+def cmd_status(domain: str, plist_path: Path, expected: dict):
     require_macos()
     existing = read_existing(plist_path, expected, inspect_previous=True)
     state = "一致" if existing else "不存在"
-    previous_paths = existing is not None and existing != expected
-    if previous_paths:
+    if existing and existing != expected:
         state = "Python 或仓库路径与当前安装不同"
-        python, script = map(Path, existing["ProgramArguments"][:2])
-    loaded, exit_code, _loaded_path, _output = service_state(domain, python, script, plist_path)
+    disk_args = existing["ProgramArguments"] if existing else None
+    loaded_args, exit_code = service_state(
+        domain, plist_path, disk_args or expected["ProgramArguments"], inspect_previous=existing is None
+    )
     print(f"label: {LABEL}")
     print(f"plist: {state} ({plist_path})")
-    print(f"launchd: {'已加载' if loaded else '未加载'}")
-    if loaded:
+    print(f"launchd: {'已加载' if loaded_args else '未加载'}")
+    if loaded_args:
         print(f"最近退出码: {exit_code if exit_code is not None else 'launchd 未提供'}")
-    if previous_paths:
+    installed_args = disk_args or loaded_args
+    if installed_args and installed_args != expected["ProgramArguments"]:
+        python, script = map(Path, installed_args[:2])
         command = ["python3", "agent-config/inbox_schedule.py", "uninstall", "--previous-paths",
                    str(python), str(script.parent.parent)]
         print("核对原路径后，在当前仓根执行以下卸载命令，再运行 install 安装当前路径")
@@ -201,12 +221,13 @@ def main(argv=None):
             return 0
         require_macos()
         domain = f"gui/{os.getuid()}"
-        if args.command == "install":
-            cmd_install(domain, python, script, plist_path, expected)
-        elif args.command == "uninstall":
-            cmd_uninstall(domain, python, script, plist_path, expected)
-        else:
-            cmd_status(domain, python, script, plist_path, expected)
+        with schedule_lock(read_only=args.command == "status"):
+            if args.command == "install":
+                cmd_install(domain, plist_path, expected)
+            elif args.command == "uninstall":
+                cmd_uninstall(domain, plist_path, expected)
+            else:
+                cmd_status(domain, plist_path, expected)
     except (OSError, RuntimeError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2

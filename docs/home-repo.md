@@ -15,7 +15,21 @@ git branch --unset-upstream
 git remote add origin <自己的空仓库地址>
 ```
 
-用 `git remote -v` 核对 `origin` 的推送地址，再用 `git push --dry-run origin main` 预览。准备发布到自己的仓库时执行 `git push -u origin main`，以后普通拉取和推送跟随个人仓。采用下一版模板时，另用 `git fetch upstream refs/heads/template` 取得模板版本再比较。已有个人仓和远端配置的使用者按自己的远端名核对即可。
+用 `git remote -v` 核对 `origin` 的推送地址，再用 `git push --dry-run origin main` 预览。准备发布到自己的仓库时执行 `git push -u origin main`，以后普通拉取和推送跟随个人仓。已有个人仓和远端配置的使用者按自己的远端名核对即可。
+
+## 升级个人副本
+
+从模板克隆且想合入整版更新时，先备份个人提交，在干净的个人分支上用 `git rev-parse HEAD` 记下当前版本。以下命令中的 `upstream` 是分发仓的远端名，直接克隆后未改名时用 `origin`。抓取成功且双方有共同祖先时才合并，原有个人提交保留在当前分支历史中。
+
+```sh
+git fetch upstream refs/heads/template &&
+  git merge-base HEAD FETCH_HEAD &&
+  git merge --no-edit FETCH_HEAD
+```
+
+遇到冲突可用 `git merge --abort` 回到合并前。合并后用 `git merge-base --is-ancestor <升级前的个人提交> HEAD` 核对退出码为 0，再打开一条原有记录。只想采用个别改动时，在抓取后用 `git diff <上次采用的模板提交> FETCH_HEAD -- <文件路径>` 查看并选用需要的变更。
+
+从 ZIP 自建首个提交，或换用没有共同祖先的分发仓时，沿用个人分支逐项升级。将上次采用和本次收到的两份原版分别放在新目录中，把两条目录路径赋给 `old_dir` 和 `new_dir`，用 `git diff --no-index -- "$old_dir" "$new_dir"` 查看新增、修改和删除。只收单文件时，两项填对应的原版文件路径即可。有差异时退出码为 1。对照自己的改动合入选中的内容，核对原有记录，记下新模板版本。使用 Git 管理个人副本时，在原分支上提交这次更新。
 
 ## 旧布局迁移
 

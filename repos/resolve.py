@@ -86,6 +86,14 @@ def project_from_index(projects, project_id):
     return entry
 
 
+def indexed_target(project_id, target):
+    targets = project_from_index(read_catalog(), project_id)["targets"]
+    name = next(iter(targets)) if target is None else target
+    if name not in targets:
+        raise ResolveError("unknown target %s for project %s" % (name or "(empty)", project_id))
+    return name, targets[name]
+
+
 def clean_home_relative(value):
     """Accept a clean relative path; reject traversal and empty/dot paths."""
     p = Path(value)
@@ -112,8 +120,7 @@ def configured_path(value, label):
 
 
 def resolve(project_id, target=None):
-    entry = project_from_index(read_catalog(), project_id)
-    targets = entry["targets"]
+    target_name, route = indexed_target(project_id, target)
     # Keep existing machine-local overrides usable after the private directory
     # moved; the new location wins when both files exist.
     local_path = LOCAL_PATHS if LOCAL_PATHS.exists() else LEGACY_LOCAL_PATHS
@@ -121,21 +128,18 @@ def resolve(project_id, target=None):
     local_projects = local.get("projects", {}) if isinstance(local, dict) else None
     if not isinstance(local_projects, dict):
         raise ResolveError("local project paths must contain a projects object")
-    local_entry = local_projects.get(project_id)
-    if local_entry is None:
-        local_entry = next((v for k, v in local_projects.items()
-                            if isinstance(k, str) and k.casefold() == project_id.casefold()), None)
-    if local_entry is not None and not isinstance(local_entry, dict):
-        raise ResolveError("local paths for %s must be a targets object" % project_id)
-    local_targets = local_entry or {}
-
-    target_name = target or next(iter(targets))
-    if target_name not in targets and target_name not in local_targets:
-        raise ResolveError("unknown target %s for project %s" % (target_name, project_id))
-
-    value = local_targets.get(target_name, targets.get(target_name, {}).get("path"))
-
-    candidate = configured_path(value, "target path")
+    project_key = project_id.casefold()
+    overrides = set()
+    for local_id, local_targets in local_projects.items():
+        if local_id.casefold() != project_key or local_targets is None:
+            continue
+        if not isinstance(local_targets, dict):
+            raise ResolveError("local paths for %s must be a targets object" % project_id)
+        if target_name in local_targets:
+            overrides.add(configured_path(local_targets[target_name], "target path"))
+    if len(overrides) > 1:
+        raise ResolveError("conflicting local paths for target %s of project %s" % (target_name, project_id))
+    candidate = overrides.pop() if overrides else configured_path(route["path"], "target path")
     try:
         path = candidate.resolve(strict=True)
     except FileNotFoundError:
@@ -145,7 +149,7 @@ def resolve(project_id, target=None):
     if not path.is_dir():
         raise ResolveError("target is not a directory: %s" % path)
 
-    kind = targets.get(target_name, next(iter(targets.values())))["kind"]
+    kind = route["kind"]
     if kind == "git":
         # Hooks and other Git callers can export their own repository location.
         # Let Git discover the worktree from the indexed path instead.
@@ -177,16 +181,12 @@ def resolve(project_id, target=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", help="project ID from repos/README.md")
-    parser.add_argument("--target", help="named target (defaults to default_target)")
+    parser.add_argument("--target", help="named target (defaults to the project's first indexed target)")
     parser.add_argument("--route", action="store_true", help="print indexed machine and path without local validation")
     args = parser.parse_args()
     try:
         if args.route:
-            entry = project_from_index(read_catalog(), args.project)
-            target_name = args.target or next(iter(entry["targets"]))
-            route = entry["targets"].get(target_name)
-            if route is None:
-                raise ResolveError("unknown target %s for project %s" % (target_name, args.project))
+            _, route = indexed_target(args.project, args.target)
             print("%s\t%s" % (route["machine"], route["path"]))
         else:
             print(resolve(args.project, args.target))

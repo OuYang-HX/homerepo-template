@@ -176,6 +176,19 @@ def _git_state(root: Path):
         return None
 
 
+def _unmerged_paths(root: Path, *pathspecs: str) -> set[str]:
+    """List unmerged index paths, including entries missing from the worktree."""
+    state = _git_state(root)
+    if state is False:
+        return set()
+    if state is None:
+        raise OSError("无法核对 Git 冲突状态")
+    result = _git(root, "--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", *pathspecs)
+    if result.returncode:
+        raise OSError("无法读取 Git 索引中的冲突条目")
+    return {os.fsdecode(entry.split(b"\t", 1)[1]) for entry in result.stdout.split(b"\0") if entry}
+
+
 def is_private_or_ignored(root: Path, rel: str) -> bool:
     root = root.resolve()
     rel = Path(rel).as_posix()
@@ -400,7 +413,29 @@ def update_queue(root: Path, rows: list[tuple[int, str, str]]) -> None:
             pass
 
 
-def linked_reference(root: Path, source: Path) -> bool:
+def _merge_side_blobs(root: Path, rel: str):
+    """Yield (index stage, bytes) for regular merge sides of this exact path."""
+    entries = _git(root, "--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", rel)
+    if entries.returncode:
+        raise OSError("无法读取 Git 冲突条目")
+    unreadable = False
+    for entry in entries.stdout.split(b"\0"):
+        if entry:
+            metadata, _, name = entry.partition(b"\t")
+            if name != os.fsencode(rel):
+                continue  # A literal Git pathspec can also match descendants.
+            mode, oid, stage = metadata.split()
+            if mode.startswith(b"100") and stage in (b"2", b"3"):
+                blob = _git(root, "cat-file", "blob", oid.decode("ascii"))
+                if blob.returncode:
+                    unreadable = True
+                    continue
+                yield int(stage), blob.stdout
+    if unreadable:
+        raise OSError("无法读取 Git 合并版本")
+
+
+def linked_reference(root: Path, source: Path, unmerged=()) -> bool:
     root = root.resolve()
     source = source.resolve()
     rel = source.relative_to(root).as_posix()
@@ -410,26 +445,8 @@ def linked_reference(root: Path, source: Path) -> bool:
     obsidian = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
     markdown_link = re.compile(r"!?\[[^\]]*\]\(([^)]*)\)|^\s*\[[^\]]+\]:\s*(\S+)", re.M)
     plain_terms = [re.compile(r"(?<![\w.-])" + re.escape(term) + r"(?![\w.-])") for term in variants]
-    paths = _shared_markdown_paths(root)
-    if paths is None:
-        return True
-    for item in paths:
-        p = root / item
-        if p == source:
-            continue
-        if not p.exists() and not p.is_symlink():
-            continue
-        if _has_symlink_ancestor(root, p):
-            try:
-                if p.resolve() == source:
-                    return True
-            except OSError:
-                pass
-            continue
-        try:
-            text = p.read_bytes().decode("utf-8", errors="replace")
-        except OSError:
-            return True
+
+    def mentions_source(text):
         decoded = unquote(text)
         if any(pattern.search(decoded) for pattern in plain_terms):
             return True
@@ -438,7 +455,27 @@ def linked_reference(root: Path, source: Path) -> bool:
             normalized_target = unquote(target).split("#", 1)[0].split("?", 1)[0]
             if normalized_target in variants or normalized_target.lstrip("./") in variants:
                 return True
-        if any(unquote(link).strip().lstrip("./") in obsidian_names for link in obsidian.findall(text)):
+        return any(unquote(link).strip().lstrip("./") in obsidian_names for link in obsidian.findall(text))
+
+    paths = _shared_markdown_paths(root)
+    if paths is None:
+        return True
+    for item in dict.fromkeys(paths):
+        p = root / item
+        if p == source:
+            continue
+        try:
+            if item in unmerged and not _has_symlink_ancestor(root, p.parent):
+                if any(mentions_source(data.decode("utf-8", errors="replace"))
+                       for _, data in _merge_side_blobs(root, item)):
+                    return True
+            if _has_symlink_ancestor(root, p):
+                if p.resolve() == source:
+                    return True
+                continue
+            if p.is_file() and mentions_source(p.read_bytes().decode("utf-8", errors="replace")):
+                return True
+        except (OSError, RuntimeError):
             return True
     return False
 
@@ -495,7 +532,12 @@ def _activity_date(root: Path, p: Path, data: bytes) -> dt.date:
     return dt.date.fromtimestamp(p.stat().st_mtime)
 
 
-def inspect(root: Path, p: Path):
+GIT_CONFLICT = "待办：Git 冲突尚未解决"
+
+
+def inspect(root: Path, p: Path, unmerged: set[str]):
+    if p.relative_to(root).as_posix() in unmerged:
+        return 0, GIT_CONFLICT
     data = p.read_bytes()
     receipt, error = parse_receipt(data)
     age = 0
@@ -508,13 +550,19 @@ def inspect(root: Path, p: Path):
     else:
         obj, body = receipt
         try:
-            receipt_destination(root, obj)
+            dest = receipt_destination(root, obj)
+            if dest and dest.relative_to(root).as_posix() in unmerged:
+                return 0, GIT_CONFLICT + "（收尾去向）"
             dest_ok = True
+        except MissingDestination as exc:
+            if exc.relative_path in unmerged:
+                return 0, GIT_CONFLICT + "（收尾去向）"
+            dest_ok = False
         except (ValueError, OSError):
             dest_ok = False
         if not dest_ok:
             state = "待办：收尾去向无效"
-        elif linked_reference(root, p):
+        elif linked_reference(root, p, unmerged):
             state = "原位归档：被引用"
         elif has_relative_link(body):
             state = "原位归档：正文含相对链接"
@@ -523,11 +571,19 @@ def inspect(root: Path, p: Path):
     return age, state
 
 
-def sessions(root: Path):
+def sessions(root: Path, unmerged=()):
     inbox = root / "inbox"
     if inbox.is_symlink():
         raise ValueError("inbox may not be a symlink")
-    return sorted((p for p in inbox.iterdir() if not p.name.startswith(".") and p.suffix.lower() == ".md" and p.name.lower() != "readme.md" and p.is_file() and not p.is_symlink() and not is_private_or_ignored(root, p.relative_to(root).as_posix())), key=lambda p: p.name)
+    paths = {p for p in inbox.iterdir() if p.is_file() and not p.is_symlink()}
+    # A modify/delete conflict may have no worktree file to enumerate.
+    for rel in unmerged:
+        p = root / rel
+        if p.parent == inbox and not p.is_symlink():
+            paths.add(p)
+    return sorted((p for p in paths if not p.name.startswith(".") and p.suffix.lower() == ".md"
+                   and p.name.lower() != "readme.md" and not is_private_or_ignored(root, p.relative_to(root).as_posix())),
+                  key=lambda p: p.name)
 
 
 def cmd_close(root: Path, filename: str, to: str | None, no_followup: bool = False):
@@ -538,6 +594,9 @@ def cmd_close(root: Path, filename: str, to: str | None, no_followup: bool = Fal
     if dest == p:
         raise ValueError("session cannot be its own destination")
     with locked(root):
+        unmerged = _unmerged_paths(root)
+        if p.relative_to(root).as_posix() in unmerged or (dest and dest.relative_to(root).as_posix() in unmerged):
+            raise ValueError(GIT_CONFLICT + "，请先核对会话和收尾去向")
         # Refuse if a receipt already exists or content changed while preparing.
         before = p.lstat()
         if not stat.S_ISREG(before.st_mode):
@@ -559,6 +618,9 @@ def cmd_close(root: Path, filename: str, to: str | None, no_followup: bool = Fal
             if rec is not None:
                 try:
                     receipt_destination(root, rec[0])
+                except MissingDestination as exc:
+                    if exc.relative_path in unmerged:
+                        raise ValueError(GIT_CONFLICT + "（已有回执的收尾去向）") from None
                 except (ValueError, OSError):
                     pass  # Append a replacement receipt after the previous destination disappeared.
                 else:
@@ -609,7 +671,8 @@ def cmd_new(root: Path, topic: str):
 
 
 def cmd_report(root: Path):
-    rows = [(p, *inspect(root, p)) for p in sessions(root)]
+    unmerged = _unmerged_paths(root)
+    rows = [(p, *inspect(root, p, unmerged)) for p in sessions(root, unmerged)]
     stale = sum(1 for _, age, state in rows if state.startswith("超过14天待核"))
     print(f"共享 inbox 会话：{len(rows)}；沉默≥14天待核：{stale}")
     for p, age, state in rows:
@@ -622,14 +685,18 @@ def cmd_run(root: Path):
     queue_rows = []
     compact_error = None
     queue_error = None
+    git_conflict = False
     with locked(root):
-        for p in sessions(root):
-            age, state = inspect(root, p)
+        unmerged = _unmerged_paths(root)
+        for p in sessions(root, unmerged):
+            age, state = inspect(root, p, unmerged)
             if state.startswith("原位归档"):
                 stationary.append(p.name)
                 continue
             if not state.startswith("收尾待归档"):
                 if state.startswith("待办") or state.startswith("超过14天待核"):
+                    if state.startswith(GIT_CONFLICT):
+                        git_conflict = True
                     pending.append((p.name, state))
                     queue_rows.append((age, p.name, state))
                 continue
@@ -643,6 +710,11 @@ def cmd_run(root: Path):
                 month = obj["closed"][:7]
                 dt.datetime.strptime(month, "%Y-%m")
                 archive_rel = f"inbox/archive/{month}/{p.name}"
+                if archive_rel in unmerged:
+                    git_conflict = True
+                    pending.append((p.name, GIT_CONFLICT + "（归档去向）"))
+                    queue_rows.append((age, p.name, GIT_CONFLICT + "（归档去向）"))
+                    continue
                 if is_private_or_ignored(root, archive_rel):
                     raise ValueError("archive path is private or ignored")
                 archive_root = root / "inbox" / "archive"
@@ -710,9 +782,16 @@ def cmd_run(root: Path):
                 import compact as compact_module
             compact_stats = compact_module.compact_archives(root)
             audit_errors = list(dict.fromkeys(compact_stats.get("audit_errors", [])))
+            # Keep the original path even when a filename contains the report delimiter.
+            path_issues = compact_stats.pop("path_issues", {})
+            for rel, reason in path_issues.items():
+                queue_rows.append((0, rel, f"归档审计异常：{reason}"))
+            queued_errors = {f"{rel}: {reason}" for rel, reason in path_issues.items()}
             for error in audit_errors:
+                if error in queued_errors:
+                    continue
                 rel, _, reason = error.partition(": ")
-                if re.fullmatch(r"inbox/archive/\d{4}-\d{2}\.zip", rel):
+                if re.fullmatch(r"inbox/archive/\d{4}-\d{2}(?:\.zip|/[^/]+\.[mM][dD])", rel):
                     queue_rows.append((0, rel, f"归档审计异常：{reason}"))
                 elif rel == "inbox/archive":
                     queue_rows.append((0, "archive", "归档目录无法读取，请检查目录后重跑 run"))
@@ -747,7 +826,7 @@ def cmd_run(root: Path):
         print("待办：归档审计异常；详情见上方 audit_errors")
     if queue_error:
         print(f"待办：{queue_error}")
-    if queue_error or compact_error or compact_stats.get("errors", 0):
+    if git_conflict or queue_error or compact_error or compact_stats.get("errors", 0):
         return 2
     return 0
 

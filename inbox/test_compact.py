@@ -401,6 +401,99 @@ class CompactArchiveTests(unittest.TestCase):
             self.assertEqual(archive.namelist(), ["local.md", "peer.md", source.name])
             self.assertEqual(archive.read(source.name), original)
 
+    def test_unmerged_loose_note_and_receipt_target_stay_while_other_notes_pack(self):
+        source, _ = self.closed_note("conflict.md", b"base note\n", no_followup=True)
+        target = self.root / "wiki" / "known.md"
+        git = ["git", "-C", str(self.root), "-c", "user.name=Archive Test", "-c",
+               "user.email=archive@example.invalid", "-c", "commit.gpgSign=false", "-c", "rerere.enabled=false"]
+        paths = [p.relative_to(self.root).as_posix() for p in (source, target)]
+        subprocess.run(git + ["add", "--", *paths], check=True)
+        subprocess.run(git + ["commit", "-qm", "base"], check=True)
+        base = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(git + ["rm", "-q", "--", *paths], check=True)
+        subprocess.run(git + ["commit", "-qm", "delete on one side"], check=True)
+        deleted = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(git + ["checkout", "--detach", "-q", base], check=True)
+        self.month_dir.mkdir(exist_ok=True, parents=True)
+        _, original = self.closed_note("conflict.md", b"edited note\n", no_followup=True)
+        target.write_text("edited target links to [[pinned]]\n")
+        subprocess.run(git + ["commit", "-qam", "edit on other side"], check=True)
+        merge = subprocess.run(git + ["merge", "--no-edit", deleted], capture_output=True)
+        self.assertEqual(merge.returncode, 1, merge.stderr)
+        self.assertTrue(subprocess.check_output(git + ["ls-files", "--unmerged"]))
+        target.write_text("proposed resolution without the link\n")
+
+        bound_name = "bound.md" if sys.platform == "win32" else "bound: decision.md"
+        bound, bound_bytes = self.closed_note(bound_name)
+        bound_rel = bound.relative_to(self.root).as_posix()
+        pinned, pinned_bytes = self.closed_note("pinned.md", no_followup=True)
+        ready, ready_bytes = self.closed_note("ready.md", no_followup=True)
+        counts = self.run_compact()
+        self.assertEqual(counts["errors"], 2)
+        self.assertEqual(set(counts["path_issues"]), {paths[0], bound_rel})
+        reason = counts["path_issues"][bound_rel]
+        self.assertIn(paths[1], reason)
+        self.assertIn("Git", reason)
+        self.assertIn(f"{bound_rel}: {reason}", counts["audit_errors"])
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(bound.read_bytes(), bound_bytes)
+        self.assertEqual(pinned.read_bytes(), pinned_bytes)
+        pack = self.month_dir.with_suffix(".zip")
+        with zipfile.ZipFile(pack) as archive:
+            self.assertEqual(archive.namelist(), [ready.name])
+            self.assertEqual(archive.read(ready.name), ready_bytes)
+
+        command = [sys.executable, str(Path(__file__).with_name("maintain.py")), "--root", str(self.root), "run"]
+        queue = self.root / ".local" / "inbox-maintenance" / "next.md"
+        for worktree in ("present", "missing"):
+            with self.subTest(worktree=worktree):
+                if worktree == "missing":
+                    target.unlink()
+                run = subprocess.run(command, text=True, capture_output=True)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn(f"{bound_rel}: {reason}", run.stdout)
+                rows = [line for line in queue.read_text().splitlines() if line.startswith(f"- `{bound_rel}`")]
+                self.assertEqual(len(rows), 1)
+                self.assertIn(reason, rows[0])
+                self.assertEqual(bound.read_bytes(), bound_bytes)
+        target.write_text("proposed resolution without the link\n")
+        source.unlink()
+        self.assertEqual(self.run_compact()["audit_errors"], counts["audit_errors"])
+        subprocess.run(git + ["checkout", "--ours", "--", paths[0]], check=True)
+        subprocess.run(git + ["add", "--", *paths], check=True)
+        counts = self.run_compact()
+        self.assertEqual((counts["errors"], counts["removed"]), (0, 3))
+        with zipfile.ZipFile(pack) as archive:
+            self.assertEqual(archive.read(source.name), original)
+            self.assertEqual(archive.read(bound.name), bound_bytes)
+            self.assertEqual(archive.read(pinned.name), pinned_bytes)
+        self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        self.assertFalse(queue.exists())
+
+    def test_unmerged_restricted_receipt_targets_stay_private_in_run_and_queue(self):
+        git = ["git", "-C", str(self.root)]
+        targets = ("wiki/.hidden-target.md", "wiki/ignored-target.md")
+        (self.root / ".gitignore").write_text(targets[1] + "\n")
+        oid = subprocess.check_output(git + ["hash-object", "-w", "--stdin"], input=b"conflicted target\n").strip()
+        stage_rows = []
+        originals = {}
+        for i, rel in enumerate(targets):
+            stage_rows.append(b"100644 " + oid + f" 2\t{rel}\n".encode())
+            path, receipt = self.closed_note(f"bound-{i}.md")
+            originals[path] = receipt.replace(b"wiki/known.md", rel.encode())
+            path.write_bytes(originals[path])
+        subprocess.run(git + ["update-index", "--index-info"], input=b"".join(stage_rows), check=True)
+        self.assertEqual(len(subprocess.check_output(git + ["ls-files", "--unmerged"]).splitlines()), 2)
+        command = [sys.executable, str(Path(__file__).with_name("maintain.py")), "--root", str(self.root), "run"]
+        run = subprocess.run(command, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 2, run.stderr)
+        queue = (self.root / ".local" / "inbox-maintenance" / "next.md").read_text()
+        self.assertIn("压缩错误 2 项", queue)
+        for rel in targets:
+            self.assertNotIn(rel, run.stdout + run.stderr + queue)
+        for path, original in originals.items():
+            self.assertEqual(path.read_bytes(), original)
+
     def test_missing_restricted_or_unreadable_pack_does_not_disclose_path_as_missing(self):
         pack = self.month_dir.with_suffix(".zip")
         pack.write_bytes(b"indexed fixture")

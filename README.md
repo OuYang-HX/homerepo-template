@@ -17,4 +17,4 @@
 
 第一次试用可以只打开上表的经验工作流，里面的练习不依赖项目配置。需要接手自己的任务时再建 `tasks/`，第一次写个人笔记时建 `wiki/README.md`。收到 ZIP 后可以解压到新目录直接试读。准备使用 `home-init` 或开始记录 Git 版本时，先在解压后的仓根运行 `git init`，用 `git rev-parse --show-toplevel` 核对输出为该目录。
 
-从 `template` 克隆后，首次推送个人资料前按[个人副本说明](docs/home-repo.md#将个人副本同步到自己的仓库)设置目的仓。以后在干净且已备份个人提交的分支上，用 `git pull --rebase upstream template` 合入模板更新（把 `upstream` 换成分发仓的远端名）。用过旧目录布局的副本，按[迁移说明](docs/home-repo.md#旧布局迁移)从新入口找回一条自己原来用过的记录。
+从 `template` 克隆后，首次推送个人资料前按[个人副本说明](docs/home-repo.md#将个人副本同步到自己的仓库)设置目的仓。升级时按[升级个人副本](docs/home-repo.md#升级个人副本)选择合入整版或逐项采用。用过旧目录布局的副本，按[迁移说明](docs/home-repo.md#旧布局迁移)从新入口找回一条自己原来用过的记录。

@@ -12,3 +12,5 @@ aliases:
 ```
 
 在用到依据、案例或更正的句子里，用 Markdown 相对路径链接原文或小节。Obsidian 自动显示反向链接。把新主题按问题登记到 `wiki/README.md`；首次写入时创建这份索引；个人复盘索引维护在 `wiki/reviews/README.md`。个人知识写入 `wiki/` 或 `research/`。[内部链接](https://help.obsidian.md/links) · [反向链接](https://help.obsidian.md/plugins/backlinks)
+
+会指挥后续操作的结论，注明适用范围、哪一天生效、哪一份原始回执能证明它。事后补录时另记补录日期。同一回执的转述只算一个来源。结论被替代时在原入口连到替代依据，旧记录保留当时的解释。例如“新版入口 B 自 4 月 8 日生效，依据 E2。4 月 12 日补录的 E1 记录 4 月 3 日使用 A”。只掌握历史材料时把当前状态留作待核。

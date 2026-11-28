@@ -7,6 +7,7 @@
 | 找项目的执行机器和目录 | `repos/README.md`，也可运行 `python3 repos/resolve.py <项目名> --route` |
 | 查知识、经验和复盘 | `wiki/README.md` |
 | 接续任务或随手记录 | `tasks/`；无任务归属时写 `inbox/` |
+| 整理跨会话随手记、找回归档或核对旧依据 | [收件箱维护](inbox/README.md)，从 `python3 inbox/maintain.py report` 开始 |
 | 提交、检查或修复代码 | [场景规则](rules/README.md)；审查改动时读[代码审查流程](workflows/code-review.md) |
 | 调用技能 | `skills/<名称>/SKILL.md`，按需查看[技能说明](skills/README.md) |
 | 把一种已经验证的做法交给别人 | [可单独复制的经验工作流](workflows/share-experience.md)，含接手示例、反例和采用方式 |

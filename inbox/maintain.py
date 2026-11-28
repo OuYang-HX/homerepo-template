@@ -13,11 +13,14 @@ import sys
 import subprocess
 import stat
 import tempfile
+from collections.abc import Iterable
 from contextlib import contextmanager
+from typing import NamedTuple
 from urllib.parse import unquote
 
 MARKER = b"\n<!-- inbox-maintain:v1:"
 ACTIVITY_MARKER = b"<!-- inbox-activity:v1:"
+OPTIONAL_RECEIPT_DIGESTS = {"sha256_lf", "target_sha256", "target_sha256_lf"}
 
 
 @contextmanager
@@ -203,14 +206,51 @@ def _shared_markdown_paths(root: Path):
     return result
 
 
+class _ReceiptDigests(NamedTuple):
+    raw: str
+    lf: str
+    crlf: str
+
+    def fields(self, name: str) -> dict:
+        fields = {name: self.raw}
+        # A uniform LF or CRLF source can be reconstructed after Git conversion.
+        if self.raw not in (self.lf, self.crlf):
+            fields[f"{name}_lf"] = self.lf
+        return fields
+
+    def matches(self, raw: str, lf: str | None) -> bool:
+        return raw in self or (lf is not None and lf == self.lf)
+
+
+def _receipt_digests(chunks: Iterable[bytes]) -> _ReceiptDigests:
+    """Hash the exact bytes and the uniform LF and CRLF Markdown representations."""
+    raw, lf, crlf = (hashlib.sha256() for _ in range(3))
+    carry = b""
+    exact_only = False
+    for chunk in chunks:
+        raw.update(chunk)
+        # A CR at the end of a block may belong to a CRLF in the next block.
+        block = carry + chunk
+        if block.endswith(b"\r"):
+            block, carry = block[:-1], b"\r"
+        else:
+            carry = b""
+        block = block.replace(b"\r\n", b"\n")
+        exact_only |= b"\r" in block or b"\0" in block
+        lf.update(block)
+        crlf.update(block.replace(b"\n", b"\r\n"))
+    exact = raw.hexdigest()
+    if carry or exact_only:
+        # Require exact matching for content with standalone CR or NUL bytes.
+        return _ReceiptDigests(exact, exact, exact)
+    return _ReceiptDigests(exact, lf.hexdigest(), crlf.hexdigest())
+
+
 def parse_receipt(data: bytes):
     marker = b"<!-- inbox-maintain:v1:"
     pos = data.rfind(marker)
     if pos < 0:
         return (None, "malformed receipt marker") if b"inbox-maintain:v1:" in data else (None, None)
-    # The separator newline belongs to the receipt only when the original file did
-    # not end in a newline. The hash below resolves this without rewriting bytes.
-    start = pos - 1 if pos and data[pos - 1:pos] == b"\n" else pos
     end = data.find(b" -->", pos)
     if end < 0:
         return None, "malformed or non-terminal receipt marker"
@@ -219,12 +259,15 @@ def parse_receipt(data: bytes):
         obj = json.loads(raw_json.decode("utf-8"))
         if not isinstance(obj, dict):
             raise ValueError()
-        keys = set(obj) - {"target_sha256"}
+        keys = set(obj) - OPTIONAL_RECEIPT_DIGESTS
         legacy = {"sha256", "to", "closed"}
         current = {"sha256", "to", "closed", "no_followup"}
-        if keys not in (legacy, current) or not re.fullmatch(r"[0-9a-f]{64}", obj["sha256"]):
+        if keys not in (legacy, current):
             raise ValueError()
-        if "target_sha256" in obj and not re.fullmatch(r"[0-9a-f]{64}", obj["target_sha256"]):
+        digest_keys = obj.keys() & (OPTIONAL_RECEIPT_DIGESTS | {"sha256"})
+        if any(not re.fullmatch(r"[0-9a-f]{64}", obj[key]) for key in digest_keys):
+            raise ValueError()
+        if "target_sha256_lf" in obj and "target_sha256" not in obj:
             raise ValueError()
         dt.date.fromisoformat(obj["closed"])
         if keys == current and obj["no_followup"] is True:
@@ -234,21 +277,26 @@ def parse_receipt(data: bytes):
             raise ValueError()
     except Exception:
         return None, "invalid receipt"
-    body = data[:start]
-    digest = hashlib.sha256(body).hexdigest()
-    if digest != obj["sha256"] and hashlib.sha256(body + b"\n").hexdigest() == obj["sha256"]:
-        body += b"\n"
-    elif digest != obj["sha256"]:
-        return None, "content changed after close"
     if data[end + 4:].strip():
         return None, "content changed after close"
-    return (obj, body), None
+    # Older receipts may share the separator with the body's final newline.
+    # Check both boundaries without changing the body bytes returned to callers.
+    boundaries = [pos]
+    if data[pos - 1:pos] == b"\n":
+        boundaries.insert(0, pos - 1)
+        if data[pos - 2:pos] == b"\r\n":
+            boundaries.insert(0, pos - 2)
+    for boundary in boundaries:
+        body = data[:boundary]
+        if _receipt_digests((body,)).matches(obj["sha256"], obj.get("sha256_lf")):
+            return (obj, body), None
+    return None, "content changed after close"
 
 
 def receipt_destination(root: Path, obj: dict) -> Path | None:
     if obj.get("no_followup") is True and obj.get("to") is None:
         return None
-    keys = set(obj) - {"target_sha256"}
+    keys = set(obj) - OPTIONAL_RECEIPT_DIGESTS
     if keys == {"sha256", "to", "closed"} and isinstance(obj.get("to"), str):
         return destination(root, obj["to"])
     if keys == {"sha256", "to", "closed", "no_followup"} and obj.get("no_followup") is False and isinstance(obj.get("to"), str):
@@ -260,7 +308,7 @@ def _receipt_file_signature(info: os.stat_result):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _receipt_target_digest(root: Path, target: Path) -> str:
+def _receipt_target_digests(root: Path, target: Path) -> _ReceiptDigests:
     """Hash a regular shared target only when every path component is non-symlink."""
     if _has_symlink_ancestor(root, target):
         raise OSError("destination may not traverse symlinks")
@@ -274,13 +322,11 @@ def _receipt_target_digest(root: Path, target: Path) -> str:
         opened = os.fstat(f.fileno())
         if not stat.S_ISREG(opened.st_mode) or signature != _receipt_file_signature(opened):
             raise OSError("destination changed while opening")
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            digest.update(chunk)
+        digests = _receipt_digests(iter(lambda: f.read(1024 * 1024), b""))
         if (_has_symlink_ancestor(root, target) or signature != _receipt_file_signature(os.fstat(f.fileno()))
                 or signature != _receipt_file_signature(target.lstat())):
             raise OSError("destination changed while reading")
-        return digest.hexdigest()
+        return digests
 
 
 def update_queue(root: Path, rows: list[tuple[int, str, str]]) -> None:
@@ -499,10 +545,15 @@ def cmd_close(root: Path, filename: str, to: str | None, no_followup: bool = Fal
                     pass  # Append a replacement receipt after the previous destination disappeared.
                 else:
                     raise ValueError("record is already closed")
-            payload = {"sha256": hashlib.sha256(data).hexdigest(), "to": dest.relative_to(root).as_posix() if dest else None, "closed": dt.date.today().isoformat(), "no_followup": bool(no_followup)}
+            payload = {
+                **_receipt_digests((data,)).fields("sha256"),
+                "to": dest.relative_to(root).as_posix() if dest else None,
+                "closed": dt.date.today().isoformat(),
+                "no_followup": bool(no_followup),
+            }
             if dest is not None:
                 try:
-                    payload["target_sha256"] = _receipt_target_digest(root, dest)
+                    payload.update(_receipt_target_digests(root, dest).fields("target_sha256"))
                 except OSError:
                     pass
                 if (_receipt_file_signature(opened) != _receipt_file_signature(os.fstat(f.fileno()))

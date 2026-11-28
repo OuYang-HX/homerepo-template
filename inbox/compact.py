@@ -9,6 +9,7 @@ import os
 import stat
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import zipfile
 import zlib
@@ -136,17 +137,21 @@ def _audit_zip(path: Path):
 
 AUDIT_STATE_REL = ".local/inbox-maintenance/archive-audit.json"
 AUDIT_STATE_LIMIT = 1024 * 1024
+MISSING_ARCHIVE_REASON = "月包已不存在；需维护者确认删除/改名或恢复"
 
 
-def _audit_state_path(root: Path):
+def _audit_state_path(root: Path, *, create=True):
     local = root / ".local"
     if local.is_symlink():
         raise OSError("private state parent is a symlink")
-    local.mkdir(exist_ok=True)
     state_dir = local / "inbox-maintenance"
     if state_dir.is_symlink():
         raise OSError("private state directory is a symlink")
-    state_dir.mkdir(exist_ok=True)
+    if create:
+        state_dir.mkdir(parents=True, exist_ok=True)
+    for directory in (local, state_dir):
+        if directory.exists() and not directory.is_dir():
+            raise OSError("private state directory is not a regular directory")
     path = state_dir / "archive-audit.json"
     if path.is_symlink():
         raise OSError("private state file is a symlink")
@@ -254,6 +259,52 @@ def _zip_months(root: Path, archive_root: Path, current_month: str):
     return candidates
 
 
+def _visible_archive_path(root: Path, rel: str, current_month: str):
+    match = re.fullmatch(r"inbox/archive/(\d{4}-\d{2})\.zip", rel)
+    return (match is not None and _valid_past_month(match[1], current_month)
+            and not maintain.is_private_or_ignored(root, rel))
+
+
+def _missing_archives(root: Path, current_month: str, recorded_paths):
+    """Return missing visible historical packages supported by the index or audit state."""
+    git_state = maintain._git_state(root)
+    paths = set(recorded_paths)
+    if git_state is None:
+        raise OSError("Git index location unavailable")
+    if git_state:
+        result = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--stage", "-z", "--", ":(glob)inbox/archive/*.zip"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+        )
+        if result.returncode:
+            raise OSError("Git index listing unavailable")
+        for entry in result.stdout.split(b"\0"):
+            mode, _, name = entry.partition(b"\t")
+            if mode.startswith(b"100") and mode.endswith(b" 0"):
+                paths.add(os.fsdecode(name))
+
+    if not paths:
+        return set(), False
+    archive_root = root / "inbox" / "archive"
+    if maintain._has_symlink_ancestor(root, archive_root):
+        raise OSError("archive directory may not traverse symlinks")
+    missing = set()
+    unreadable = False
+    for rel in sorted(paths):
+        if not _visible_archive_path(root, rel, current_month):
+            continue
+        try:
+            info = (root / rel).lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            missing.add(rel)
+        except OSError:
+            unreadable = True
+        else:
+            if not stat.S_ISREG(info.st_mode):
+                missing.add(rel)
+    return missing, unreadable
+
+
 def verify_all_archives(root: Path) -> tuple[int, list[str]]:
     """Read-only full verification of visible historical monthly ZIPs."""
     root = Path(root).resolve()
@@ -262,10 +313,23 @@ def verify_all_archives(root: Path) -> tuple[int, list[str]]:
     archive_root = root / "inbox" / "archive"
     current_month = date.today().strftime("%Y-%m")
     errors = []
+    recorded_paths = []
+    try:
+        state = _load_audit_state(_audit_state_path(root, create=False))
+        recorded_paths = [item["path"] for item in state["errors"]]
+    except (OSError, ValueError):
+        errors.append("本机归档审计状态无法安全读取")
+    try:
+        missing, unreadable = _missing_archives(root, current_month, recorded_paths)
+    except OSError:
+        missing, unreadable = set(), True
+    errors.extend(f"{rel}: {MISSING_ARCHIVE_REASON}" for rel in sorted(missing))
+    if unreadable:
+        errors.append("inbox/archive: 无法核对已知月包是否缺失")
     try:
         months = _zip_months(root, archive_root, current_month)
     except OSError as exc:
-        return 0, [f"inbox/archive: {type(exc).__name__}: {exc}"]
+        return 0, errors + [f"inbox/archive: {type(exc).__name__}: {exc}"]
     for month, path in sorted(months.items()):
         rel = path.relative_to(root).as_posix()
         try:
@@ -425,21 +489,29 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
               "audited": 0, "audit_errors": []}
     today = date.today()
     current_month = today.strftime("%Y-%m")
-    if inbox_root.is_symlink() or archive_root.is_symlink() or not archive_root.is_dir():
-        try:
-            state = _load_audit_state(_audit_state_path(root))
-            for item in state["errors"]:
-                item["reason"] = "归档目录不可读取；此前月包错误仍待维护者确认"
-            _save_audit_state(_audit_state_path(root), state)
-            counts["audit_errors"].extend(f"{item['path']}: {item['reason']}" for item in state["errors"])
-            counts["errors"] = len(state["errors"])
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            counts["errors"] = 1
-            counts["audit_errors"].append(f"{AUDIT_STATE_REL}: 状态无法安全读取或写入 ({exc})")
-        return counts
+    # Load existing errors before compaction so a missing old package cannot be
+    # mistaken for an empty month and replaced with only the remaining loose files.
+    state_path = None
+    state = None
+    try:
+        state_path = _audit_state_path(root)
+        state = _load_audit_state(state_path)
+    except (OSError, ValueError) as exc:
+        counts["errors"] += 1
+        counts["audit_errors"].append(f"{AUDIT_STATE_REL}: 状态无法安全读取或写入 ({exc})")
+    recorded_paths = [item["path"] for item in state["errors"]] if state is not None else []
+    try:
+        missing, unreadable = _missing_archives(root, current_month, recorded_paths)
+    except OSError:
+        missing, unreadable = set(), True
+    if unreadable:
+        counts["errors"] += 1
+        counts["audit_errors"].append("inbox/archive: 无法核对已知月包是否缺失")
+
+    archive_available = not inbox_root.is_symlink() and not archive_root.is_symlink() and archive_root.is_dir()
     archive_scan_failed = False
     try:
-        entries = list(archive_root.iterdir())
+        entries = list(archive_root.iterdir()) if archive_available else []
     except OSError as exc:
         entries = []
         archive_scan_failed = True
@@ -450,22 +522,13 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
         month = month_dir.name
         if not _valid_past_month(month, current_month) or month_dir.is_symlink() or not month_dir.is_dir():
             continue
+        if f"inbox/archive/{month}.zip" in missing:
+            continue
         counts["months"] += 1
         try:
             _compact_month(root, month_dir, month, counts, zip_checked)
         except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, EOFError, zlib.error, NotImplementedError):
             counts["errors"] += 1
-
-    # Persist one stable month cursor and the active, concrete failures. The
-    # caller holds maintain.locked(root), so state updates are serialized.
-    state_path = None
-    state = None
-    try:
-        state_path = _audit_state_path(root)
-        state = _load_audit_state(state_path)
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        counts["errors"] += 1
-        counts["audit_errors"].append(f"{AUDIT_STATE_REL}: 状态无法安全读取或写入 ({exc})")
 
     if state is not None:
         candidates = {}
@@ -509,8 +572,8 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
         # Keep disappearance visible until explicit repair/disposition; absence
         # alone cannot prove that a previously corrupt shared package is healthy.
         for item in state["errors"]:
-            if item["path"].startswith("inbox/archive/") and not (root / item["path"]).exists():
-                item["reason"] = "月包已不存在；需维护者确认删除/改名或清除待核状态"
+            if item["path"] in missing:
+                item["reason"] = MISSING_ARCHIVE_REASON
         try:
             _save_audit_state(state_path, state)
         except (OSError, ValueError) as exc:
@@ -518,11 +581,15 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
             counts["audit_errors"].append(f"{AUDIT_STATE_REL}: 状态无法安全保存 ({exc})")
         # The final list is a stable contract for maintain.run and its queue.
         counts["audit_errors"] = sorted(set(counts["audit_errors"] +
-                                              [f"{item['path']}: {item['reason']}" for item in state["errors"]]))
+                                              [f"{item['path']}: {item['reason']}" for item in state["errors"]
+                                               if _visible_archive_path(root, item["path"], current_month)]))
         unique_audit = set(counts["audit_errors"])
         non_zip_audit = {item for item in unique_audit if not re.match(r"^inbox/archive/\d{4}-\d{2}\.zip:", item)}
         ordinary_errors = max(0, counts["errors"] - len(failed_paths) - len(non_zip_audit))
         counts["errors"] = ordinary_errors + len(unique_audit)
+    missing_errors = {f"{rel}: {MISSING_ARCHIVE_REASON}" for rel in missing}
+    counts["errors"] += len(missing_errors.difference(counts["audit_errors"]))
+    counts["audit_errors"] = sorted(set(counts["audit_errors"]) | missing_errors)
     return counts
 
 

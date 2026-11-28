@@ -37,4 +37,4 @@ python3 agent-config/inbox_schedule.py uninstall
 
 `install` 可重复执行。遇到其他配置的同名任务会停止安装。`print-plist` 可在安装前检查参数。换维护机时先卸载旧端调度并同步仓库，再在新端安装；其他设备可运行 `report` 或检索原件。使用其他调度器时，在选定设备调用同一个 `run` 命令即可。
 
-查已封存月包是否可读，在仓根运行 `python3 inbox/compact.py --verify-all`。它只读检查可见的历史 ZIP，遇到坏包会列出路径并以非零状态退出。需要证明能恢复某条记录时，再从完好副本中恢复并按原文词检索。[共享收件箱](../inbox/README.md)
+查已封存月包是否可读，在仓根运行 `python3 inbox/compact.py --verify-all`。它报告实际检查的历史 ZIP 数量。坏包、Git 索引仍跟踪的缺包，或有既往审计证据的缺包会列为错误。初次使用还没有月包时为零。要证明某条记录可恢复，再从完好副本中恢复并按原文词检索。[共享收件箱](../inbox/README.md)

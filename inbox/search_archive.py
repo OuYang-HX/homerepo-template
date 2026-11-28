@@ -56,12 +56,12 @@ def target_evidence(root, data):
     if target_hash is None:
         return "旧回执未保存版本", rel
     try:
-        current_hash = maintain._receipt_target_digest(root, target)
+        current_hashes = maintain._receipt_target_digests(root, target)
     except FileNotFoundError:
         return "缺目标", rel
     except OSError:
         return "目标无法核对请复核", None
-    if current_hash == target_hash:
+    if current_hashes.matches(target_hash, obj.get("target_sha256_lf")):
         return "相同", rel
     return "目标已改请复核具体事实", rel
 
@@ -140,7 +140,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog="“相同”只表示目标文件内容摘要与收尾时一致，不证明其中事实仍然成立。")
     parser.add_argument("query", help="正文或原文件名中的检索词")
     parser.add_argument("--root", help="Home Repo 根目录")
-    parser.add_argument("--check-target", action="store_true", help="对匹配记录的收尾目标做当前内容对照")
+    parser.add_argument("--check-target", action="store_true", help="连同顶层共享笔记一起检索，并核对匹配记录的收尾目标")
     args = parser.parse_args(argv)
     try:
         errors = scan(maintain.root_path(args.root), args.query, args.check_target)

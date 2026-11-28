@@ -323,6 +323,12 @@ class CompactArchiveTests(unittest.TestCase):
         bad.write_bytes(b"broken")
         self.run_compact()
         bad.unlink()
+        state = self.root / compact.AUDIT_STATE_REL
+        before = state.read_bytes()
+        checked, errors = compact.verify_all_archives(self.root)
+        self.assertEqual(checked, 0)
+        self.assertEqual(errors, [f"inbox/archive/1999-12.zip: {compact.MISSING_ARCHIVE_REASON}"])
+        self.assertEqual(state.read_bytes(), before)
         counts = self.run_compact()
         self.assertEqual(counts["errors"], 1)
         self.assertIn("月包已不存在", counts["audit_errors"][0])
@@ -330,6 +336,54 @@ class CompactArchiveTests(unittest.TestCase):
         counts = self.run_compact()
         self.assertEqual(counts["errors"], 1)
         self.assertIn("inbox/archive/1999-12.zip", counts["audit_errors"][0])
+        self.assertEqual(compact.verify_all_archives(self.root), (checked, errors))
+
+    def test_manual_verification_on_new_checkout_without_archive_is_read_only(self):
+        self.month_dir.rmdir()
+        self.month_dir.parent.rmdir()
+        self.assertEqual(compact.verify_all_archives(self.root), (0, []))
+        self.assertFalse((self.root / ".local").exists())
+
+    def test_missing_tracked_pack_is_reported_without_replacing_it_with_loose_notes(self):
+        source, original = self.closed_note()
+        pack = self.month_dir.with_suffix(".zip")
+        with zipfile.ZipFile(pack, "w") as archive:
+            archive.writestr("old.md", b"already sealed")
+        rel = pack.relative_to(self.root).as_posix()
+        subprocess.run(["git", "-C", str(self.root), "add", "--", rel], check=True)
+        pack.unlink()
+        expected = [f"{rel}: {compact.MISSING_ARCHIVE_REASON}"]
+        self.assertEqual(compact.verify_all_archives(self.root), (0, expected))
+        self.assertFalse((self.root / ".local").exists())
+        counts = self.run_compact()
+        self.assertEqual(counts["errors"], 1)
+        self.assertEqual(counts["audit_errors"], expected)
+        self.assertEqual(source.read_bytes(), original)
+        self.assertFalse(pack.exists())
+
+    def test_missing_restricted_or_unreadable_pack_does_not_disclose_path_as_missing(self):
+        pack = self.month_dir.with_suffix(".zip")
+        pack.write_bytes(b"indexed fixture")
+        rel = pack.relative_to(self.root).as_posix()
+        subprocess.run(["git", "-C", str(self.root), "add", "--", rel], check=True)
+        pack.unlink()
+        (self.root / ".gitignore").write_text(rel + "\n")
+        self.assertEqual(compact.verify_all_archives(self.root), (0, []))
+        self.assertEqual(self.run_compact()["audit_errors"], [])
+        (self.root / ".gitignore").unlink()
+        original_lstat = Path.lstat
+        resolved_pack = pack.resolve()
+
+        def prohibit_lstat(path):
+            if path == resolved_pack:
+                raise PermissionError("unavailable")
+            return original_lstat(path)
+
+        with patch.object(Path, "lstat", prohibit_lstat):
+            self.assertEqual(compact.verify_all_archives(self.root),
+                             (0, ["inbox/archive: 无法核对已知月包是否缺失"]))
+            self.assertEqual(self.run_compact()["audit_errors"],
+                             ["inbox/archive: 无法核对已知月包是否缺失"])
 
     def test_manual_full_verification_is_read_only_and_reports_all_corrupt_paths(self):
         one = self.inbox / "archive" / "1999-11.zip"

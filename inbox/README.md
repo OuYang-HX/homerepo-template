@@ -23,7 +23,7 @@ python3 inbox/maintain.py close '本次会话.md' --to tasks/已有任务.md
 python3 inbox/search_archive.py '检索词' --check-target
 ```
 
-这个入口核对匹配记录的目标文件是否变化。目标变化时回读与任务相关的那一段，区分生效时间与补录时间。旧回执没有目标版本时会如实标明。普通历史检索继续使用 `python3 inbox/search_archive.py '检索词'`。[接手练习与反例](../workflows/share-experience.md)
+这个入口核对匹配记录的目标文件是否变化。普通 Markdown 在 Git 检出时统一转换 LF 和 CRLF，仍可验证；归档保留实际读到的原件字节。旧版混合行尾的记录若缺少原始副本，转换后只能保留待核。目标变化时回读与任务相关的那一段，区分生效时间与补录时间。旧回执没有目标版本时会如实标明。普通历史检索继续使用 `python3 inbox/search_archive.py '检索词'`。[接手练习与反例](../workflows/share-experience.md)
 
 ## 日常维护
 

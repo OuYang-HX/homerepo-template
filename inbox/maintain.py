@@ -144,12 +144,31 @@ def _has_symlink_ancestor(root: Path, path: Path) -> bool:
     return False
 
 
+def _git(root: Path, *args: str, **kwargs):
+    """Run Git against this root, even when invoked from another repository's hook."""
+    env = os.environ.copy()
+    # Repository-local variables reported by git rev-parse --local-env-vars.
+    # Keep normal user/system Git configuration, executable lookup and locale.
+    for name in (
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_GRAFT_FILE",
+        "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS",
+        "GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE",
+        "GIT_WORK_TREE",
+    ):
+        env.pop(name, None)
+    return subprocess.run(
+        ["git", "-C", str(root), *args], env=env, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, **kwargs,
+    )
+
+
 def _git_state(root: Path):
     marker = root / ".git"
     if not marker.exists() and not marker.is_symlink():
         return False
     try:
-        result = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        result = _git(root, "rev-parse", "--show-toplevel")
         if result.returncode != 0:
             return None
         return Path(os.fsdecode(result.stdout.strip())).resolve() == root.resolve()
@@ -168,7 +187,7 @@ def is_private_or_ignored(root: Path, rel: str) -> bool:
     if not git_state:
         return False
     try:
-        result = subprocess.run(["git", "-C", str(root), "check-ignore", "--no-index", "-q", "--", rel], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        result = _git(root, "check-ignore", "--no-index", "-q", "--", rel)
         return result.returncode == 0 if result.returncode in (0, 1) else True
     except OSError:
         return True
@@ -181,11 +200,11 @@ def _shared_markdown_paths(root: Path):
         return None
     if git_state:
         try:
-            listing = subprocess.run(["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
+            listing = _git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", check=True).stdout
             paths = [os.fsdecode(x) for x in listing.split(b"\0") if x]
             # Tracked files may still be ignored. Ask git with --no-index so old private paths stay excluded.
             feed = b"\0".join(os.fsencode(p) for p in paths) + (b"\0" if paths else b"")
-            ignored_run = subprocess.run(["git", "-C", str(root), "check-ignore", "--no-index", "-z", "--stdin"], input=feed, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+            ignored_run = _git(root, "check-ignore", "--no-index", "-z", "--stdin", input=feed)
             if ignored_run.returncode not in (0, 1):
                 return None
             ignored = {os.fsdecode(x) for x in ignored_run.stdout.split(b"\0") if x}
@@ -444,21 +463,20 @@ def _activity_date(root: Path, p: Path, data: bytes) -> dt.date:
     """Use portable content history where available; mtime is only a fallback."""
     rel = p.relative_to(root).as_posix()
     if _git_state(root):
-        git = ["git", "-C", str(root), "--literal-pathspecs"]
         try:
-            tracked = subprocess.run(git + ["ls-files", "--error-unmatch", "--", rel], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            tracked = _git(root, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel).returncode == 0
             if tracked:
                 # Git's clean filters normalize checkout EOLs. Pickaxe ignores
                 # mode-only changes. Force text comparison so all note bytes count.
                 content_change = ["--no-ext-diff", "--no-textconv", "--text", "-G", r"^$|."]
-                changed = subprocess.run(git + ["diff", "--quiet"] + content_change + ["HEAD", "--", rel], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                changed = _git(root, "--literal-pathspecs", "diff", "--quiet", *content_change, "HEAD", "--", rel)
                 if changed.returncode == 1:
                     return dt.date.fromtimestamp(p.stat().st_mtime)
-                log = git + ["log", "-1", "--format=%cs"]
-                result = subprocess.run(log + content_change + ["--", rel], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+                log = ["--literal-pathspecs", "log", "-1", "--format=%cs"]
+                result = _git(root, *log, *content_change, "--", rel)
                 if result.returncode == 0 and not result.stdout.strip():
                     # A file committed empty has no matching lines in its initial diff.
-                    result = subprocess.run(log + ["--diff-filter=A", "--", rel], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+                    result = _git(root, *log, "--diff-filter=A", "--", rel)
                 if result.returncode == 0 and result.stdout.strip():
                     return dt.date.fromisoformat(os.fsdecode(result.stdout.strip()))
         except (OSError, ValueError):

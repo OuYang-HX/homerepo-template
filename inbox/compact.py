@@ -9,7 +9,6 @@ import os
 import stat
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import zipfile
 import zlib
@@ -138,6 +137,7 @@ def _audit_zip(path: Path):
 AUDIT_STATE_REL = ".local/inbox-maintenance/archive-audit.json"
 AUDIT_STATE_LIMIT = 1024 * 1024
 MISSING_ARCHIVE_REASON = "月包已不存在；需维护者确认删除/改名或恢复"
+UNMERGED_ARCHIVE_REASON = "Git 月包冲突尚未解决，请核对两侧成员并完成合并"
 
 
 def _audit_state_path(root: Path, *, create=True):
@@ -228,11 +228,11 @@ def _save_audit_state(path: Path, state):
             pass
 
 
-def _valid_past_month(month: str, current_month: str):
-    if not MONTH_RE.fullmatch(month) or month >= current_month:
+def _valid_past_month(month: str, current_month: str | None):
+    if not MONTH_RE.fullmatch(month) or (current_month is not None and month >= current_month):
         return False
     try:
-        return date.fromisoformat(month + "-01").strftime("%Y-%m") == month
+        return date.fromisoformat(month + "-01").isoformat()[:7] == month
     except ValueError:
         return False
 
@@ -259,50 +259,58 @@ def _zip_months(root: Path, archive_root: Path, current_month: str):
     return candidates
 
 
-def _visible_archive_path(root: Path, rel: str, current_month: str):
+def _visible_archive_path(root: Path, rel: str, current_month: str | None):
     match = re.fullmatch(r"inbox/archive/(\d{4}-\d{2})\.zip", rel)
     return (match is not None and _valid_past_month(match[1], current_month)
             and not maintain.is_private_or_ignored(root, rel))
 
 
-def _missing_archives(root: Path, current_month: str, recorded_paths):
-    """Return missing visible historical packages supported by the index or audit state."""
+def _archive_path_issues(root: Path, current_month: str | None, recorded_paths):
+    """Identify missing or unmerged visible packages, with an optional exclusive month cutoff."""
     git_state = maintain._git_state(root)
     paths = set(recorded_paths)
+    unmerged = set()
     if git_state is None:
         raise OSError("Git index location unavailable")
     if git_state:
-        result = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--stage", "-z", "--", ":(glob)inbox/archive/*.zip"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
-        )
+        result = maintain._git(root, "ls-files", "--stage", "-z", "--", ":(glob)inbox/archive/*.zip")
         if result.returncode:
             raise OSError("Git index listing unavailable")
         for entry in result.stdout.split(b"\0"):
-            mode, _, name = entry.partition(b"\t")
-            if mode.startswith(b"100") and mode.endswith(b" 0"):
-                paths.add(os.fsdecode(name))
+            if not entry:
+                continue
+            metadata, name = entry.split(b"\t", 1)
+            mode, _, stage = metadata.split()
+            rel = os.fsdecode(name)
+            if stage != b"0":
+                unmerged.add(rel)
+                paths.add(rel)
+            elif mode.startswith(b"100"):
+                paths.add(rel)
 
     if not paths:
-        return set(), False
+        return {}, False
     archive_root = root / "inbox" / "archive"
     if maintain._has_symlink_ancestor(root, archive_root):
         raise OSError("archive directory may not traverse symlinks")
-    missing = set()
+    issues = {}
     unreadable = False
     for rel in sorted(paths):
         if not _visible_archive_path(root, rel, current_month):
             continue
+        if rel in unmerged:
+            issues[rel] = UNMERGED_ARCHIVE_REASON
+            continue
         try:
             info = (root / rel).lstat()
         except (FileNotFoundError, NotADirectoryError):
-            missing.add(rel)
+            issues[rel] = MISSING_ARCHIVE_REASON
         except OSError:
             unreadable = True
         else:
             if not stat.S_ISREG(info.st_mode):
-                missing.add(rel)
-    return missing, unreadable
+                issues[rel] = MISSING_ARCHIVE_REASON
+    return issues, unreadable
 
 
 def verify_all_archives(root: Path) -> tuple[int, list[str]]:
@@ -320,10 +328,10 @@ def verify_all_archives(root: Path) -> tuple[int, list[str]]:
     except (OSError, ValueError):
         errors.append("本机归档审计状态无法安全读取")
     try:
-        missing, unreadable = _missing_archives(root, current_month, recorded_paths)
+        path_issues, unreadable = _archive_path_issues(root, current_month, recorded_paths)
     except OSError:
-        missing, unreadable = set(), True
-    errors.extend(f"{rel}: {MISSING_ARCHIVE_REASON}" for rel in sorted(missing))
+        path_issues, unreadable = {}, True
+    errors.extend(f"{rel}: {reason}" for rel, reason in sorted(path_issues.items()))
     if unreadable:
         errors.append("inbox/archive: 无法核对已知月包是否缺失")
     try:
@@ -500,10 +508,12 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
         counts["errors"] += 1
         counts["audit_errors"].append(f"{AUDIT_STATE_REL}: 状态无法安全读取或写入 ({exc})")
     recorded_paths = [item["path"] for item in state["errors"]] if state is not None else []
+    index_available = True
     try:
-        missing, unreadable = _missing_archives(root, current_month, recorded_paths)
+        path_issues, unreadable = _archive_path_issues(root, current_month, recorded_paths)
     except OSError:
-        missing, unreadable = set(), True
+        index_available = False
+        path_issues, unreadable = {}, True
     if unreadable:
         counts["errors"] += 1
         counts["audit_errors"].append("inbox/archive: 无法核对已知月包是否缺失")
@@ -522,7 +532,7 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
         month = month_dir.name
         if not _valid_past_month(month, current_month) or month_dir.is_symlink() or not month_dir.is_dir():
             continue
-        if f"inbox/archive/{month}.zip" in missing:
+        if not index_available or f"inbox/archive/{month}.zip" in path_issues:
             continue
         counts["months"] += 1
         try:
@@ -535,7 +545,7 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
         if not archive_scan_failed:
             try:
                 candidates = {m: p for m, p in _zip_months(root, archive_root, current_month).items()
-                              if m not in zip_checked}
+                              if m not in zip_checked and f"inbox/archive/{m}.zip" not in path_issues}
             except OSError as exc:
                 counts["errors"] += 1
                 counts["audit_errors"].append(f"inbox/archive: {type(exc).__name__}: {exc}")
@@ -572,7 +582,7 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
         # Keep disappearance visible until explicit repair/disposition; absence
         # alone cannot prove that a previously corrupt shared package is healthy.
         for item in state["errors"]:
-            if item["path"] in missing:
+            if path_issues.get(item["path"]) == MISSING_ARCHIVE_REASON:
                 item["reason"] = MISSING_ARCHIVE_REASON
         try:
             _save_audit_state(state_path, state)
@@ -582,14 +592,15 @@ def compact_archives(root: Path) -> dict[str, int | list[str]]:
         # The final list is a stable contract for maintain.run and its queue.
         counts["audit_errors"] = sorted(set(counts["audit_errors"] +
                                               [f"{item['path']}: {item['reason']}" for item in state["errors"]
-                                               if _visible_archive_path(root, item["path"], current_month)]))
+                                               if item["path"] not in path_issues
+                                               and _visible_archive_path(root, item["path"], current_month)]))
         unique_audit = set(counts["audit_errors"])
         non_zip_audit = {item for item in unique_audit if not re.match(r"^inbox/archive/\d{4}-\d{2}\.zip:", item)}
         ordinary_errors = max(0, counts["errors"] - len(failed_paths) - len(non_zip_audit))
         counts["errors"] = ordinary_errors + len(unique_audit)
-    missing_errors = {f"{rel}: {MISSING_ARCHIVE_REASON}" for rel in missing}
-    counts["errors"] += len(missing_errors.difference(counts["audit_errors"]))
-    counts["audit_errors"] = sorted(set(counts["audit_errors"]) | missing_errors)
+    indexed_errors = {f"{rel}: {reason}" for rel, reason in path_issues.items()}
+    counts["errors"] += len(indexed_errors.difference(counts["audit_errors"]))
+    counts["audit_errors"] = sorted(set(counts["audit_errors"]) | indexed_errors)
     return counts
 
 

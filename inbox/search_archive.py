@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Search shared monthly inbox archives without extracting ZIP members."""
 import argparse
+from collections import Counter
+import hashlib
 import re
 import stat
 import sys
@@ -9,8 +11,9 @@ import zlib
 from pathlib import PurePosixPath
 
 if __package__:
-    from . import maintain
+    from . import compact, maintain
 else:
+    import compact
     import maintain
 
 MONTH = re.compile(r"\d{4}-\d{2}\Z")
@@ -78,24 +81,33 @@ def emit_match(root, query, name, payload, location, check_target):
     return True
 
 
-def scan_zip(root, query, month, path, emitted, check_target=False):
-    rel, seen = path.relative_to(root).as_posix(), set()
+def emit_archive_version(root, query, name, payload, location, check_target, versions):
+    copies = versions.setdefault(name, {})
+    digest = hashlib.sha256(payload).digest()
+    if digest not in copies:
+        matched = emit_match(root, query, name, payload, location, check_target)
+        copies[digest] = (location, matched)
+
+
+def scan_zip(root, query, month, path, versions, check_target=False):
+    rel = path.relative_to(root).as_posix()
     if not shared(root, rel, path):
         return 0
     try:
         with zipfile.ZipFile(path) as archive_zip:
-            for info in archive_zip.infolist():
+            members = archive_zip.infolist()
+            name_counts = Counter(info.filename for info in members)
+            for position, info in enumerate(members, 1):
                 member = PurePosixPath(info.filename)
                 if (len(member.parts) != 1 or member.name.startswith(".") or member.suffix.lower() != ".md" or
-                        member.name.lower() == "readme.md" or stat.S_ISLNK(info.external_attr >> 16) or member.name in seen):
+                        member.name.lower() == "readme.md" or stat.S_ISLNK(info.external_attr >> 16)):
                     continue
-                seen.add(member.name)
                 if maintain.is_private_or_ignored(root, f"inbox/archive/{month}/{member.name}"):
                     continue
                 payload = archive_zip.read(info)
-                key = (month, member.name)
-                if key not in emitted and emit_match(root, query, member.name, payload, f"{rel}!{member.name}", check_target):
-                    emitted.add(key)
+                archive_location = f"{rel}[条目 {position}]" if name_counts[info.filename] > 1 else rel
+                emit_archive_version(root, query, member.name, payload,
+                                     f"{archive_location}!{info.filename}", check_target, versions)
     except (OSError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error) as exc:
         print(f"ZIP 错误：{rel}：{exc}", file=sys.stderr)
         return 1
@@ -110,18 +122,27 @@ def scan(root, query, check_target=False):
             except FileNotFoundError:
                 continue  # A concurrent run may have moved the note into the archive.
             emit_match(root, query, path.name, payload, path.relative_to(root).as_posix(), check_target)
+    # Check the shared index even if the entire archive directory has disappeared.
+    try:
+        path_issues, unreadable = compact._archive_path_issues(root, None, ())
+    except OSError:
+        path_issues, unreadable = {}, True
+    for path, reason in path_issues.items():
+        print(f"检索范围不完整：{path}：{reason}", file=sys.stderr)
+    if unreadable:
+        print("检索范围不完整：无法核对 Git 索引中的共享月包", file=sys.stderr)
+    errors = len(path_issues) + int(unreadable)
     archive = root / "inbox" / "archive"
     if archive.is_symlink() or not archive.is_dir():
-        return 0
+        return errors
     entries = list(archive.iterdir())
     months = {p.name for p in entries if MONTH.fullmatch(p.name)}
     months.update(p.stem for p in entries if p.suffix == ".zip" and MONTH.fullmatch(p.stem))
-    errors = 0
     for month in sorted(months):
         if int(month[:4]) == 0 or int(month[-2:]) not in range(1, 13):
             continue
         month_dir = archive / month
-        emitted = set()
+        versions = {}
         if month_dir.is_dir() and not month_dir.is_symlink() and not maintain._has_symlink_ancestor(root, month_dir):
             for path in sorted(month_dir.iterdir()):
                 rel = path.relative_to(root).as_posix()
@@ -130,14 +151,18 @@ def scan(root, query, check_target=False):
                         payload = path.read_bytes()
                     except FileNotFoundError:
                         continue  # The monthly ZIP can carry a concurrently compacted note.
-                    if emit_match(root, query, path.name, payload, rel, check_target):
-                        emitted.add((month, path.name))
-        errors += scan_zip(root, query, month, archive / f"{month}.zip", emitted, check_target)
+                    emit_archive_version(root, query, path.name, payload, rel, check_target, versions)
+        errors += scan_zip(root, query, month, archive / f"{month}.zip", versions, check_target)
+        for copies in versions.values():
+            if len(copies) > 1 and any(matched for _, matched in copies.values()):
+                locations = "、".join(location for location, _ in copies.values())
+                print(f"同名记录内容不同，请核对各版本：{locations}", file=sys.stderr)
     return errors
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, epilog="“相同”只表示目标文件内容摘要与收尾时一致，不证明其中事实仍然成立。")
+    parser = argparse.ArgumentParser(description=__doc__, epilog="同月同名异文分别检索。ZIP 同名条目按包内顺序从 1 编号。"
+                                     "“相同”只表示目标文件内容摘要与收尾时一致，不证明其中事实仍然成立。")
     parser.add_argument("query", help="正文或原文件名中的检索词")
     parser.add_argument("--root", help="Home Repo 根目录")
     parser.add_argument("--check-target", action="store_true", help="连同顶层共享笔记一起检索，并核对匹配记录的收尾目标")

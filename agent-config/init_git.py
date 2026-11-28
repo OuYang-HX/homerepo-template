@@ -2,6 +2,7 @@
 """Preview or apply this checkout's user-level Git defaults."""
 
 import argparse
+import codecs
 import os
 from pathlib import Path
 import stat
@@ -24,16 +25,21 @@ def git(*args):
 
 
 def global_value(key, path=False):
-    args = ["config", "--global", "--includes"]
+    # --global reads only one file, while Git normally layers the XDG config
+    # and ~/.gitconfig. Keep the last user-level value, including its includes.
+    args = ["config", "--includes", "--show-scope", "--null"]
     if path:
         args.append("--path")
-    args.extend(["--get", key])
+    args.extend(["--get-all", key])
     result = git(*args)
-    if result.returncode == 0:
-        return result.stdout.rstrip("\n")
-    if result.returncode == 1:
-        return None
-    raise RuntimeError(result.stderr.strip() or f"cannot read global Git setting {key}")
+    if result.returncode not in (0, 1):
+        raise RuntimeError(result.stderr.strip() or f"cannot read global Git setting {key}")
+    fields = result.stdout.split("\0")
+    configured = None
+    for scope, value in zip(fields[::2], fields[1::2]):
+        if scope == "global":
+            configured = value
+    return configured
 
 
 def ignore_path():
@@ -56,6 +62,8 @@ def load_ignore(path):
     try:
         metadata = path.stat()
     except FileNotFoundError:
+        if path.is_symlink():
+            raise RuntimeError(f"dangling ignore-file symlink: {path}")
         return b"", None
     if not stat.S_ISREG(metadata.st_mode):
         raise RuntimeError(f"ignore target is not a regular file: {path}")
@@ -97,6 +105,9 @@ def main():
     try:
         if git("--version").returncode:
             raise RuntimeError("git is required")
+        if "GIT_CONFIG" in os.environ:
+            raise RuntimeError("GIT_CONFIG selects a single file and conflicts with git config --global. "
+                               "Use GIT_CONFIG_GLOBAL to select a user configuration.")
         path = ignore_path()
         existing, file_mode = load_ignore(path)
         template = TEMPLATE.read_text(encoding="utf-8")
@@ -107,8 +118,10 @@ def main():
     positive = [line for line in template.splitlines()
                 if line.strip() and not line.lstrip().startswith("#")
                 and not line.lstrip().startswith("!")]
+    bom = codecs.BOM_UTF8 if existing.startswith(codecs.BOM_UTF8) else b""
+    existing_rules = existing[len(bom):]
     present = {line.decode("utf-8", errors="surrogateescape")
-               for line in existing.splitlines()}
+               for line in existing_rules.splitlines()}
     missing = [line for line in positive if line not in present]
     if missing:
         print(f"{path}: add {sum(bool(line.strip()) and not line.lstrip().startswith('#') for line in missing)} missing rule(s)")
@@ -139,7 +152,7 @@ def main():
                 raise OSError(result.stderr.strip() or f"git config failed for {key}")
         if missing:
             addition = ("\n".join(missing) + "\n").encode("utf-8")
-            atomic_write(path, addition + existing, file_mode)
+            atomic_write(path, bom + addition + existing_rules, file_mode)
     except (OSError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

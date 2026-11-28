@@ -361,6 +361,46 @@ class CompactArchiveTests(unittest.TestCase):
         self.assertEqual(source.read_bytes(), original)
         self.assertFalse(pack.exists())
 
+    def test_unmerged_monthly_pack_keeps_worktree_and_loose_notes_until_resolved(self):
+        pack = self.month_dir.with_suffix(".zip")
+        rel = pack.relative_to(self.root).as_posix()
+        # Both sides of the Git index contain valid, different monthly ZIPs.
+        stages = []
+        for stage, name in ((3, "peer.md"), (2, "local.md")):
+            with zipfile.ZipFile(pack, "w") as archive:
+                archive.writestr(name, name.encode())
+            oid = subprocess.check_output(["git", "-C", str(self.root), "hash-object", "-w", str(pack)]).strip()
+            stages.append(b"100644 " + oid + f" {stage}\t{rel}\n".encode())
+        subprocess.run(["git", "-C", str(self.root), "update-index", "--index-info"],
+                       input=b"".join(reversed(stages)), check=True)
+        worktree = pack.read_bytes()
+        source, original = self.closed_note()
+        other = self.month_dir.parent / "1999-12.zip"
+        with zipfile.ZipFile(other, "w") as archive:
+            archive.writestr("unaffected.md", b"ok")
+
+        checked, errors = compact.verify_all_archives(self.root)
+        self.assertEqual(checked, 2)
+        self.assertEqual(len(errors), 1)
+        self.assertIn(rel, errors[0])
+        self.assertIn("Git", errors[0])
+        counts = self.run_compact()
+        self.assertEqual(counts["audit_errors"], errors)
+        self.assertEqual(counts["errors"], 1)
+        self.assertEqual(counts["audited"], 1)
+        self.assertEqual(pack.read_bytes(), worktree)
+        self.assertEqual(source.read_bytes(), original)
+
+        with zipfile.ZipFile(pack, "a") as archive:
+            archive.writestr("peer.md", b"peer.md")
+        subprocess.run(["git", "-C", str(self.root), "add", "--", rel], check=True)
+        counts = self.run_compact()
+        self.assertEqual(counts["errors"], 0)
+        self.assertEqual(counts["removed"], 1)
+        with zipfile.ZipFile(pack) as archive:
+            self.assertEqual(archive.namelist(), ["local.md", "peer.md", source.name])
+            self.assertEqual(archive.read(source.name), original)
+
     def test_missing_restricted_or_unreadable_pack_does_not_disclose_path_as_missing(self):
         pack = self.month_dir.with_suffix(".zip")
         pack.write_bytes(b"indexed fixture")

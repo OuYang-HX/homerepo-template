@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -36,7 +37,7 @@ def markdown_cells(line):
 def read_catalog():
     """Read the routing catalog from its Markdown table."""
     if not INDEX.exists():
-        raise ResolveError("project index is missing; create repos/ and copy the table from repos/examples/projects.example.md to repos/README.md before registering projects")
+        raise ResolveError("project index is missing; copy repos/examples/projects.example.md to repos/README.md and add a confirmed project (see repos/examples/README.md)")
     try:
         lines = INDEX.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError) as exc:
@@ -53,10 +54,10 @@ def read_catalog():
             raise ResolveError("project index table has no valid separator line")
         table_found = True
         for row in lines[i + 2:]:
-            if not row.strip().startswith("|"):
-                break
             cells = markdown_cells(row)
             if len(cells) != len(HEADERS):
+                if not row.lstrip().startswith("|"):
+                    break
                 raise ResolveError("malformed project index row: %s" % row)
             if any("`" in x for x in cells):
                 raise ResolveError("project index cells must be plain text")
@@ -146,11 +147,16 @@ def resolve(project_id, target=None):
 
     kind = targets.get(target_name, next(iter(targets.values())))["kind"]
     if kind == "git":
+        # Hooks and other Git callers can export their own repository location.
+        # Let Git discover the worktree from the indexed path instead.
+        git_env = os.environ.copy()
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_IMPLICIT_WORK_TREE"):
+            git_env.pop(name, None)
         try:
             proc = subprocess.run(
                 ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                check=False,
+                env=git_env, check=False,
             )
         except OSError as exc:
             raise ResolveError("cannot run git: %s" % exc)

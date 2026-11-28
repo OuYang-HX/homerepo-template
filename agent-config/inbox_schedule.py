@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -41,7 +42,9 @@ def launchctl(*args: str) -> subprocess.CompletedProcess:
 def service_state(domain: str, python: Path, script: Path, plist_path: Path):
     result = launchctl("print", f"{domain}/{LABEL}")
     if result.returncode:
-        return False, None, None, result.stdout
+        if re.search(rf'(?m)^Could not find service "{re.escape(LABEL)}"(?:\s|$)', result.stdout):
+            return False, None, None, result.stdout
+        raise RuntimeError(f"无法查询 launchd 任务：{result.stdout.strip()}")
     output = result.stdout
     # Require launchd's structured ownership fields to match. Substring checks
     # could accept another job whose arguments merely mention our paths.
@@ -57,18 +60,34 @@ def service_state(domain: str, python: Path, script: Path, plist_path: Path):
     return True, (int(match.group(1)) if match else None), path_match.group(1).strip('"'), output
 
 
-def read_existing(path: Path, expected: dict) -> bool:
+def uses_schedule_format(data) -> bool:
+    args = data.get("ProgramArguments") if isinstance(data, dict) else None
+    if not isinstance(args, list) or len(args) != 3 or not all(isinstance(arg, str) for arg in args):
+        return False
+    python, script = map(Path, args[:2])
+    return (
+        python.is_absolute()
+        and script.is_absolute()
+        and script.parts[-2:] == ("inbox", "maintain.py")
+        and data == plist_data(python, script)
+    )
+
+
+def read_existing(path: Path, expected: dict, *, inspect_previous: bool = False) -> dict | None:
     if path.is_symlink():
         raise RuntimeError(f"拒绝覆盖符号链接：{path}")
     if not path.exists():
-        return False
+        return None
     try:
         actual = plistlib.loads(path.read_bytes())
     except Exception as exc:
         raise RuntimeError(f"同名 plist 无法识别，拒绝覆盖：{path} ({exc})") from exc
     if actual != expected:
-        raise RuntimeError(f"存在非本工具生成的同名 plist，拒绝覆盖：{path}")
-    return True
+        if not uses_schedule_format(actual):
+            raise RuntimeError(f"存在非本工具生成的同名 plist，拒绝覆盖：{path}")
+        if not inspect_previous:
+            raise RuntimeError("同名调度的 Python 或仓库路径不同，请用 status 核对原路径后再卸载")
+    return actual
 
 
 def atomic_write(path: Path, data: dict):
@@ -132,25 +151,49 @@ def cmd_uninstall(domain: str, python: Path, script: Path, plist_path: Path, exp
 
 def cmd_status(domain: str, python: Path, script: Path, plist_path: Path, expected: dict):
     require_macos()
-    exists = read_existing(plist_path, expected)
+    existing = read_existing(plist_path, expected, inspect_previous=True)
+    state = "一致" if existing else "不存在"
+    previous_paths = existing is not None and existing != expected
+    if previous_paths:
+        state = "Python 或仓库路径与当前安装不同"
+        python, script = map(Path, existing["ProgramArguments"][:2])
     loaded, exit_code, _loaded_path, _output = service_state(domain, python, script, plist_path)
     print(f"label: {LABEL}")
-    print(f"plist: {'一致' if exists else '不存在'} ({plist_path})")
+    print(f"plist: {state} ({plist_path})")
     print(f"launchd: {'已加载' if loaded else '未加载'}")
     if loaded:
         print(f"最近退出码: {exit_code if exit_code is not None else 'launchd 未提供'}")
+    if previous_paths:
+        command = ["python3", "agent-config/inbox_schedule.py", "uninstall", "--previous-paths",
+                   str(python), str(script.parent.parent)]
+        print("核对原路径后，在当前仓根执行以下卸载命令，再运行 install 安装当前路径")
+        print(shlex.join(command))
     print("顶层笔记用 python3 inbox/maintain.py report 查看，待核提示在 .local/inbox-maintenance/next.md")
+
+
+def absolute_path(value: str) -> Path:
+    path = Path(value)
+    if not path.is_absolute():
+        raise argparse.ArgumentTypeError("请使用原安装的绝对路径")
+    return path
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="command", required=True)
     subs.add_parser("install", help="写入并加载当前用户 LaunchAgent")
-    subs.add_parser("uninstall", help="卸载本工具创建的 LaunchAgent")
+    uninstall = subs.add_parser("uninstall", help="卸载本工具创建的 LaunchAgent")
+    uninstall.add_argument(
+        "--previous-paths", nargs=2, metavar=("PYTHON", "REPO"), type=absolute_path,
+        help="按原 Python 和仓根绝对路径核对并卸载旧安装，原路径可以已不存在",
+    )
     subs.add_parser("status", help="查看 plist 与 launchd 状态")
     subs.add_parser("print-plist", help="仅在 stdout 输出将生成的 plist")
     args = parser.parse_args(argv)
     python, script, plist_path = paths()
+    if args.command == "uninstall" and args.previous_paths:
+        python, repo = args.previous_paths
+        script = repo / "inbox" / "maintain.py"
     expected = plist_data(python, script)
     try:
         if args.command == "print-plist":

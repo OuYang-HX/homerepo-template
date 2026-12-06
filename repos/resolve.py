@@ -4,9 +4,11 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -119,7 +121,75 @@ def configured_path(value, label):
     return Path.home() / clean_home_relative(value)
 
 
-def resolve(project_id, target=None):
+def remote_identity(url):
+    """Compare hosted Git URLs across HTTPS, SSH and SCP-style SSH syntax."""
+    if any(character.isspace() or ord(character) < 32 for character in url):
+        return None
+    if "://" not in url:
+        # Git also accepts [user@]host:owner/repo for SSH remotes.
+        scp = re.fullmatch(r"(?:[^/@:]+@)?([\w.-]+):([^:]+)", url)
+        if scp is None:
+            return None
+        url = "ssh://%s/%s" % (scp[1], scp[2].lstrip("/"))
+    try:
+        parsed = urlsplit(url)
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return None
+    default_ports = {"https": 443, "ssh": 22}
+    if not host or parsed.scheme not in default_ports or parsed.query or parsed.fragment:
+        return None
+    if not re.fullmatch(r"[a-z0-9.-]+", host):
+        return None
+    path = re.sub(r"\.git$", "", parsed.path[1:].rstrip("/"))
+    parts = path.split("/")
+    if len(parts) < 2 or any(
+        part in (".", "..") or not re.fullmatch(r"[\w.-]+", part) for part in parts
+    ):
+        return None
+    if host == "github.com":
+        path = path.casefold()
+    endpoint = None if port in (None, default_ports[parsed.scheme]) else (parsed.scheme, port)
+    return host, endpoint, path
+
+
+def run_git(path, env, *args):
+    try:
+        return subprocess.run(
+            ["git", "-C", str(path), *args], capture_output=True,
+            text=True, errors="replace", env=env, check=False,
+        )
+    except OSError as exc:
+        raise ResolveError("cannot run git: %s" % exc)
+
+
+def verify_repository_source(path, git_env, source):
+    expected = remote_identity(source)
+    if expected is None:
+        raise ResolveError("cannot verify repository source: catalog has no supported HTTPS or SSH URL")
+    config = run_git(path, git_env, "config", "--local", "--null", "--get-regexp", r"^remote\..*\.url$")
+    if config.returncode == 1 and not config.stdout and not config.stderr:
+        raise ResolveError("cannot verify repository source: no local fetch remote URLs are configured")
+    if config.returncode != 0:
+        raise ResolveError("cannot verify repository source: cannot read local Git remote configuration")
+
+    # Git fetches from the first URL of a remote. A project's declared upstream
+    # can match the catalog when origin is the user's fork.
+    remotes = {}
+    for record in config.stdout.split("\0"):
+        key, _, url = record.partition("\n")
+        if key in ("remote.origin.url", "remote.upstream.url"):
+            remotes.setdefault(key, url)
+    identities = {remote_identity(url) for url in remotes.values()}
+    identities.discard(None)
+    if expected in identities:
+        return
+    if not identities:
+        raise ResolveError("cannot verify repository source: origin and upstream have no supported HTTPS or SSH fetch URL")
+    raise ResolveError("repository source mismatch: neither origin nor upstream matches the project catalog")
+
+
+def resolve(project_id, target=None, *, verify_source=False):
     target_name, route = indexed_target(project_id, target)
     # Keep existing machine-local overrides usable after the private directory
     # moved; the new location wins when both files exist.
@@ -156,14 +226,7 @@ def resolve(project_id, target=None):
         git_env = os.environ.copy()
         for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_IMPLICIT_WORK_TREE"):
             git_env.pop(name, None)
-        try:
-            proc = subprocess.run(
-                ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                env=git_env, check=False,
-            )
-        except OSError as exc:
-            raise ResolveError("cannot run git: %s" % exc)
+        proc = run_git(path, git_env, "rev-parse", "--show-toplevel")
         if proc.returncode != 0:
             raise ResolveError("target is not a Git working tree: %s" % path)
         try:
@@ -172,8 +235,12 @@ def resolve(project_id, target=None):
             raise ResolveError("Git returned an invalid working-tree root")
         if git_root != path:
             raise ResolveError("target is nested inside a Git working tree; expected root %s" % git_root)
+        if verify_source:
+            verify_repository_source(path, git_env, route["remote"])
     elif kind != "directory":
         raise ResolveError("unsupported project kind: %s" % kind)
+    elif verify_source:
+        raise ResolveError("cannot verify repository source for a directory target")
 
     return str(path)
 
@@ -182,14 +249,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", help="project ID from repos/README.md")
     parser.add_argument("--target", help="named target (defaults to the project's first indexed target)")
-    parser.add_argument("--route", action="store_true", help="print indexed machine and path without local validation")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--route", action="store_true", help="print indexed machine and path without local validation")
+    mode.add_argument("--verify-source", action="store_true", help="require a Git origin or upstream matching the catalog")
     args = parser.parse_args()
     try:
         if args.route:
             _, route = indexed_target(args.project, args.target)
             print("%s\t%s" % (route["machine"], route["path"]))
         else:
-            print(resolve(args.project, args.target))
+            print(resolve(args.project, args.target, verify_source=args.verify_source))
         return 0
     except ResolveError as exc:
         print("resolve: %s" % exc, file=sys.stderr)

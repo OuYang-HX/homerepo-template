@@ -7,7 +7,7 @@ python3 inbox/maintain.py new '资料检索'
 python3 inbox/maintain.py report
 ```
 
-第一次写私密记录时在本机 `.local/inbox/sessions/` 自建 Markdown。使用 Git 仓时，维护程序也会跳过 Git 忽略的文件。只拿到 ZIP 的使用者可以先跑合成练习；准备在解压副本里依靠自己的 Git 忽略规则整理真实笔记时，先将它初始化成自己的 Git 仓。多人转述同一件事时，各自指向原始依据。
+共享主题生成的文件名命中 Git 忽略规则时，`new` 会尝试使用 `session-<随机后缀>.md`，并把原主题写入正文标题。备用文件名也须通过路径检查。第一次写私密记录时在本机 `.local/inbox/sessions/` 自建 Markdown。使用 Git 仓时，维护程序也会跳过 Git 忽略的文件。只拿到 ZIP 的使用者可以先跑合成练习；准备在解压副本里依靠自己的 Git 忽略规则整理真实笔记时，先将它初始化成自己的 Git 仓。多人转述同一件事时，各自指向原始依据。
 
 ## 接手和收尾
 
@@ -31,7 +31,7 @@ python3 inbox/search_archive.py '检索词' --check-target
 
 ## 日常维护
 
-`python3 inbox/maintain.py report` 列出顶层共享笔记状态。`python3 inbox/maintain.py run` 归档有效收尾记录，刷新本机 `.local/inbox-maintenance/next.md`。已被共享文档引用或正文有相对链接的原件留在原位置；其余先进入 `inbox/archive/YYYY-MM/`，已结束月份的散件校验后才并入同月 ZIP。
+`python3 inbox/maintain.py report` 列出顶层共享笔记状态。`python3 inbox/maintain.py run` 归档有效收尾记录，刷新本机 `.local/inbox-maintenance/next.md`。已被共享文档引用或正文有相对链接的原件留在原位置，图片外层的相对链接也适用。无法判定目标的链接保留原位。其余先进入 `inbox/archive/YYYY-MM/`，已结束月份的散件按同一规则校验后才并入同月 ZIP。
 
 - **年龄怎么算。** 新建入口留下日期。已提交且内容干净的笔记优先依据 Git 中的文件历史，换机检出或提交其他文件不会让一条旧笔记变新。当前正文有未提交的编辑时，按文件的本地活动时间。手写的旧笔记若缺少可追溯记录，也只能按本机时间判断。满 14 天进入复查，年龄本身不会关闭工作。
 - **今天处理哪一条。** 有待核项时，提示给出总量和当天优先项，也保留最老项或异常作参考，最多展示五条。积压不变、每天运行时，每一项都有机会排第一。主会话收尾时在授权内处理一件。如果推荐项已在等待回执，沿用原任务的等候条件，转看下一件可行动的事。更新后重跑一次维护。

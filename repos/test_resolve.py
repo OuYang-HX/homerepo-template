@@ -32,10 +32,33 @@ class ProjectRouteTests(unittest.TestCase):
             env={**self.env, **env}, capture_output=True, text=True,
         )
 
-    def write_overrides(self, projects):
-        override = self.root / "local" / "project-paths.json"
+    def write_overrides(self, projects, *, legacy=True):
+        directory = "local" if legacy else ".local"
+        override = self.root / directory / "project-paths.json"
         override.parent.mkdir(exist_ok=True)
         override.write_text(json.dumps({"projects": projects}), encoding="utf-8")
+
+    def source_target(self, source="https://github.com/Project/Sample", *, kind="git"):
+        self.index.write_text(
+            self.header + f"| sample | main | node-a | ~/checkout | {kind} | {source} |\n",
+            encoding="utf-8",
+        )
+        self.env.update(HOME=str(self.root), USERPROFILE=str(self.root))
+        target = self.root / "checkout"
+        target.mkdir()
+        if kind == "git":
+            self.git(target, "init", "-q")
+        return target
+
+    def git(self, path, *args):
+        subprocess.run(["git", "-C", str(path), *args], env=self.env, check=True)
+
+    def assert_source_error(self, message):
+        result = self.cli("sample", "--verify-source")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(message, result.stderr)
+        return result
 
     def test_route_with_optional_outer_pipes(self):
         self.index.write_text(
@@ -86,6 +109,56 @@ class ProjectRouteTests(unittest.TestCase):
         valid = self.cli("sample", **caller_git, GIT_WORK_TREE=str(self.root))
         self.assertEqual(valid.returncode, 0, valid.stderr)
         self.assertEqual(valid.stdout.rstrip("\n"), str(target))
+
+    def test_source_check_rejects_wrong_git_root_without_changing_path_resolution(self):
+        target = self.source_target()
+        self.git(target, "remote", "add", "origin", "https://example:fixture-token@github.com/Else/Sample.git")
+        self.git(target, "remote", "add", "reference", "https://github.com/Project/Sample.git")
+        self.git(target, "config", "--add", "remote.origin.url", "https://github.com/Project/Sample.git")
+        failure = self.assert_source_error("repository source mismatch")
+        self.assertNotIn("fixture-token", failure.stderr)
+        self.assertEqual(self.cli("sample").stdout, f"{target}\n")
+        self.assertEqual(self.cli("sample", "--route").stdout, "node-a\t~/checkout\n")
+
+    def test_source_check_accepts_fork_with_matching_upstream(self):
+        target = self.source_target("https://github.com:443/Project/Sample/")
+        self.git(target, "remote", "add", "origin", "git@github.com:ForkOwner/Sample.git")
+        self.git(target, "remote", "add", "upstream", "git@GitHub.com:project/sample.git")
+        for url in ("git@GitHub.com:project/sample.git", "ssh://git@github.com:22/project/sample.git/"):
+            with self.subTest(url=url):
+                self.git(target, "remote", "set-url", "upstream", url)
+                result = self.cli("sample", "--verify-source")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"{target}\n")
+
+    def test_source_check_uses_private_override_path_and_indexed_source(self):
+        indexed = self.source_target()
+        self.git(indexed, "remote", "add", "origin", "https://github.com/Else/Sample.git")
+        target = self.root / "private-checkout"
+        self.git(self.root, "init", "-q", str(target))
+        self.git(target, "remote", "add", "origin", "https://github.com/Project/Sample.git")
+        self.write_overrides({"sample": {"main": str(indexed)}})
+        self.write_overrides({"sample": {"main": str(target)}}, legacy=False)
+        caller_git = {"GIT_DIR": str(indexed / ".git"), "GIT_WORK_TREE": str(indexed)}
+        result = self.cli("sample", "--verify-source", **caller_git)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"{target}\n")
+        self.assertEqual(self.cli("sample", "--route").stdout, "node-a\t~/checkout\n")
+
+    def test_directory_source_is_not_applicable(self):
+        target = self.source_target(kind="directory")
+        self.assert_source_error("cannot verify repository source for a directory target")
+        self.assertEqual(self.cli("sample").stdout, f"{target}\n")
+
+    def test_source_check_explains_missing_or_unsupported_urls(self):
+        target = self.source_target()
+        self.assert_source_error("no local fetch remote URLs")
+        self.git(target, "remote", "add", "origin", str(self.root))
+        self.assert_source_error("no supported HTTPS or SSH fetch URL")
+        self.index.write_text(self.index.read_text(encoding="utf-8").replace(
+            "https://github.com/Project/Sample", "—"
+        ), encoding="utf-8")
+        self.assert_source_error("catalog has no supported HTTPS or SSH URL")
 
     def test_local_override_keeps_the_indexed_target_and_kind(self):
         self.index.write_text(

@@ -25,3 +25,5 @@ python3 repos/resolve.py my-project
 ```
 
 可用 `--target NAME` 指定已登记的目标，省略该参数时采用项目表中该项目的第一条。机器私有路径覆盖使用 `.local/project-paths.json`，只调整已登记目标的本机路径。若多处用不同大小写登记同一项目的覆盖，同一目标的路径应一致。只有新位置文件不存在时才读取兼容路径 `local/project-paths.json`。[覆盖文件示例](project-paths.example.json)
+
+对已登记来源的 Git 工作树，可在执行机加 `--verify-source` 核对本地远端配置。[合成示例及核验范围](../engineering.md)

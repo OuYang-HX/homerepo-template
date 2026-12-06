@@ -435,6 +435,98 @@ def _merge_side_blobs(root: Path, rel: str):
         raise OSError("无法读取 Git 合并版本")
 
 
+_MARKDOWN_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+_MARKDOWN_BRACKETS = re.compile(_MARKDOWN_ESCAPE.pattern + r"|[\[\]]")
+_MARKDOWN_REFERENCE_PREFIX = re.compile(r"[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*")
+_MARKDOWN_SPACE = re.compile(r"[ \t]*(?:\r?\n[ \t]*)?")
+_MARKDOWN_ANGLE = re.compile(r"<((?:\\[^\r\n]|[^<>\\\r\n])*)>")
+_MARKDOWN_TITLE = r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))'''
+_MARKDOWN_INLINE_END = re.compile(rf"(?:[ \t\r\n]+{_MARKDOWN_TITLE})?[ \t\r\n]*\)")
+_MARKDOWN_REFERENCE_END = re.compile(rf"(?:[ \t]+{_MARKDOWN_TITLE})?[ \t]*(?=\r?\n|\Z)")
+_MARKDOWN_BLANK_LINE = re.compile(r"\n[ \t]*\r?\n")
+_MARKDOWN_LINK_LIMIT = 8192
+_MARKDOWN_NESTING_LIMIT = 32
+_ABSOLUTE_LINK = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|/|#)")
+
+
+def _markdown_destination(text: str, offset: int, definition: bool) -> tuple[str, int] | None:
+    """Read a bounded target and optional title, or signal an ambiguous candidate."""
+    end = min(len(text), offset + _MARKDOWN_LINK_LIMIT)
+    start = _MARKDOWN_SPACE.match(text, offset, end).end()
+    if text[start:start + 1] == "<":
+        angle = _MARKDOWN_ANGLE.match(text, start, end)
+        if angle is None:
+            return None
+        target, cursor = angle[1], angle.end()
+    else:
+        cursor, depth = start, 0
+        while cursor < end:
+            char = text[cursor]
+            if char.isspace() or (char == ")" and depth == 0):
+                break
+            if char in "<>":
+                return None
+            escape = _MARKDOWN_ESCAPE.match(text, cursor, end)
+            if escape is not None:
+                cursor = escape.end()
+                continue
+            if char == "(":
+                depth += 1
+                if depth > _MARKDOWN_NESTING_LIMIT:
+                    return None
+            elif char == ")":
+                depth -= 1
+            cursor += 1
+        if depth or (definition and cursor == start):
+            return None
+        target = text[start:cursor]
+    ending = _MARKDOWN_REFERENCE_END if definition else _MARKDOWN_INLINE_END
+    tail = ending.match(text, cursor, end)
+    if tail is None or (definition and tail.end() == end and end < len(text)):
+        return None
+    if _MARKDOWN_BLANK_LINE.search(text, offset, tail.end()):
+        return None
+    return _MARKDOWN_ESCAPE.sub(r"\1", target), tail.end()
+
+
+def _markdown_targets(text: str) -> Iterable[str | None]:
+    """Yield targets of inline links, images and definitions, or None if unclear."""
+    openings = []
+    resume = 0
+    for marker in _MARKDOWN_BRACKETS.finditer(text):
+        if marker.start() < resume:
+            continue
+        token = marker[0]
+        if token == "[":
+            openings.append(marker.start())
+            if len(openings) > _MARKDOWN_NESTING_LIMIT:
+                yield None
+                return
+        elif token == "]":
+            opening = openings.pop() if openings else None
+            delimiter = text[marker.end():marker.end() + 1]
+            if delimiter == ":" and opening is not None:
+                prefix_start = max(0, opening - _MARKDOWN_LINK_LIMIT)
+                line_start = text.rfind("\n", prefix_start, opening) + 1
+                if line_start == 0 and prefix_start:
+                    yield None
+                    continue
+                if not _MARKDOWN_REFERENCE_PREFIX.fullmatch(text, line_start, opening):
+                    continue
+            elif delimiter != "(":
+                continue
+            # Inspect every ]( candidate. Literal brackets in a label (such
+            # as within a code span) can obscure the matching open bracket.
+            parsed = _markdown_destination(text, marker.end() + 1, delimiter == ":")
+            if parsed is None:
+                yield None
+            else:
+                target, end = parsed
+                if opening is not None:
+                    resume = end
+                yield target
+
+
 def linked_reference(root: Path, source: Path, unmerged=()) -> bool:
     root = root.resolve()
     source = source.resolve()
@@ -443,15 +535,15 @@ def linked_reference(root: Path, source: Path, unmerged=()) -> bool:
     obsidian_names = {source.name, source.stem, rel, rel[:-3]}
     obsidian_names |= {unquote(name) for name in tuple(obsidian_names)}
     obsidian = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
-    markdown_link = re.compile(r"!?\[[^\]]*\]\(([^)]*)\)|^\s*\[[^\]]+\]:\s*(\S+)", re.M)
     plain_terms = [re.compile(r"(?<![\w.-])" + re.escape(term) + r"(?![\w.-])") for term in variants]
 
     def mentions_source(text):
         decoded = unquote(text)
         if any(pattern.search(decoded) for pattern in plain_terms):
             return True
-        for match in markdown_link.findall(text):
-            target = (match[0] or match[1]).strip().strip("<>").split()[0] if (match[0] or match[1]).strip() else ""
+        for target in _markdown_targets(text):
+            if not target:
+                continue
             normalized_target = unquote(target).split("#", 1)[0].split("?", 1)[0]
             if normalized_target in variants or normalized_target.lstrip("./") in variants:
                 return True
@@ -481,19 +573,13 @@ def linked_reference(root: Path, source: Path, unmerged=()) -> bool:
 
 
 def has_relative_link(body: bytes) -> bool:
+    """Whether a note may depend on its current location."""
     text = body.decode("utf-8", errors="replace")
     # Vault links and embedded resources need to stay addressable as documents.
     if re.search(r"\[\[[^\]]+\]\]", text):
         return True
-    # Markdown links/images and reference definitions; relative targets could change meaning after relocation.
-    for target in re.findall(r"!?\[[^\]]*\]\(([^)]*)\)|^\s*\[[^\]]+\]:\s*(\S+)", text, re.M):
-        raw = (target[0] or target[1]).strip()
-        if not raw:
-            continue
-        url = raw.split()[0].strip("<>")
-        if url and not re.match(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|/|#)", url):
-            return True
-    return False
+    return any(target is None or (target and _ABSOLUTE_LINK.match(target) is None)
+               for target in _markdown_targets(text))
 
 
 def _activity_date(root: Path, p: Path, data: bytes) -> dt.date:
@@ -565,7 +651,7 @@ def inspect(root: Path, p: Path, unmerged: set[str]):
         elif linked_reference(root, p, unmerged):
             state = "原位归档：被引用"
         elif has_relative_link(body):
-            state = "原位归档：正文含相对链接"
+            state = "原位归档：正文含相对链接或无法判定的链接"
         else:
             state = "收尾待归档（无后续）" if obj.get("no_followup") is True else "收尾待归档"
     return age, state
@@ -649,20 +735,26 @@ def cmd_close(root: Path, filename: str, to: str | None, no_followup: bool = Fal
 
 def cmd_new(root: Path, topic: str):
     """Create a cross-machine dated session note with exclusive creation."""
-    topic = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", topic.strip()).strip("-")[:48] or "session"
+    title = topic.strip()
+    slug = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", title).strip("-")[:48] or "session"
+    body = b"\n\n"
     inbox = root / "inbox"
     for _ in range(10):
-        name = f"{topic}-{os.urandom(4).hex()}.md"
+        name = f"{slug}-{os.urandom(4).hex()}.md"
         p = inbox / name
         rel = p.relative_to(root).as_posix()
         if is_private_or_ignored(root, rel):
-            raise ValueError("new session path is private or ignored")
+            if slug == "session" or _is_private_path(rel):
+                raise ValueError("new session path is private or ignored")
+            slug = "session"
+            heading = " ".join(title.splitlines())
+            body = f"\n\n# {heading}\n\n".encode("utf-8")
+            continue
         try:
             fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
             with os.fdopen(fd, "wb") as f:
-                body = b"\n\n"
                 digest = hashlib.sha256(body).hexdigest().encode("ascii")
-                f.write(ACTIVITY_MARKER + dt.date.today().isoformat().encode("ascii") + b":" + digest + b" -->\n\n")
+                f.write(ACTIVITY_MARKER + dt.date.today().isoformat().encode("ascii") + b":" + digest + b" -->" + body)
             print(f"已新建 inbox/{name}")
             return
         except FileExistsError:

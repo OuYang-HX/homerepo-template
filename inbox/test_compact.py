@@ -151,6 +151,31 @@ class CompactArchiveTests(unittest.TestCase):
         monthly_zip = self.inbox / "archive" / f"{self.month}.zip"
         self.assertFalse(monthly_zip.exists())
 
+    def test_nested_relative_links_stay_and_pure_external_links_pack(self):
+        fixtures = {
+            "plain-note.md": b"[docs](../../../wiki/known.md)\n",
+            "badge-note.md": b"[![badge](https://example.invalid/badge.svg)](../../../wiki/known(v2).md)\n",
+            "local-image-note.md": b"[![badge](badge.svg)](https://example.invalid/docs)\n",
+            "ambiguous-note.md": b'[badge](https://example.invalid/docs "unclosed title)\n',
+        }
+        kept = [self.closed_note(name, body) for name, body in fixtures.items()]
+        external, external_bytes = self.closed_note(
+            "external-note.md",
+            b'[![badge](https://example.invalid/badge.svg)](https://example.invalid/(docs) "title")\n',
+        )
+
+        counts = self.run_compact()
+
+        self.assertEqual(counts["packed"], 1)
+        self.assertEqual(counts["removed"], 1)
+        self.assertFalse(external.exists())
+        for note, original in kept:
+            with self.subTest(note=note.name):
+                self.assertEqual(note.read_bytes(), original)
+        with zipfile.ZipFile(self.inbox / "archive" / f"{self.month}.zip") as archive:
+            self.assertEqual(archive.namelist(), [external.name])
+            self.assertEqual(archive.read(external.name), external_bytes)
+
     def test_symlink_is_never_packed_and_only_past_valid_month_is_scanned(self):
         target, _ = self.closed_note("target.md")
         alias = self.month_dir / "alias.md"

@@ -13,6 +13,20 @@
 
 两个入口共用一份引导。以后新增 Agent 配置时，在这份手动流程里列出具体设置和作用范围。
 
+## 开发派工查询
+
+从仓根运行 `python3 agent-config/development_dispatch.py --agent codex`。随模板分发的[入口配置](config/development-dispatch.json)为空，结果为 `role: router` 和 `channel: direct`。有明确派工时加 `--dispatched`，结果为 `role: worker` 和 `channel: assigned`。查询只输出决定，启动与释放会话由所用通道负责。[开发协作](../rules/development.md)
+
+在自己的副本中可写入以下合成绑定，再用 `--agent example-router` 查看结果。请换成执行环境实际支持的入口和执行者。静态绑定可另设 `model` 和 `effort`。
+
+```json
+{
+  "example-router": {"channel": "orca", "executor": "example-worker"}
+}
+```
+
+已安装 development-executor 的使用者可将 `codex` 条目设为 `{"source": "development-executor"}`。查询会调用本机技能目录下的 `preference.py show`。偏好停用时直接执行，启用 Codex 执行者时沿用返回的模型和 effort，默认走原生通道，需要 Orca 时加 `--require-orca`。其他启用的执行者走 Orca。读取已配置的偏好失败时检查命令返回的错误。
+
 ## Git 全局忽略配置
 
 [gitignore-global](config/gitignore-global) 是跨仓库使用的个人忽略模板，包含编辑器临时文件、GWF 台账和 `.notes/` 等规则。[Home Repo 自己的忽略规则](../.gitignore) 随仓库生效。

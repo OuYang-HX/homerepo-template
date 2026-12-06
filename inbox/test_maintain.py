@@ -96,6 +96,39 @@ class MaintainTests(unittest.TestCase):
         self.run_cli("run")
         self.assertTrue(q.exists())
 
+    def test_markdown_link_targets_control_archive_eligibility(self):
+        kept = {
+            "badge-note.md": '[![badge](https://example.invalid/badge.svg)](../wiki/known.md)\n',
+            "balanced-note.md": '[nested [label]](../wiki/known(v2).md "title")\n',
+            "reference-note.md": '[docs][ref]\n\n> [ref]: <../wiki/my notes.md>\n',
+            "ambiguous-note.md": '[docs](https://example.invalid/page "unclosed title)\n',
+            "blank-line-note.md": '[docs](https://example.invalid/page "\n\n[local](../wiki/known.md)\n\n")\n',
+            "escaped-label-note.md": r'\[literal](https://example.invalid/page "[local](../wiki/known.md)")' + "\n",
+        }
+        stationary = {}
+        for name, body in kept.items():
+            note = self.create(name, body)
+            self.close(note)
+            stationary[note] = note.read_bytes()
+        external = self.create(
+            "external-note.md",
+            '[![badge](https://example.invalid/badge.svg)](https://example.invalid/(docs) "title")\n'
+            '[docs][ref]\n\n[ref]: <https://example.invalid/docs>\n',
+        )
+        self.close(external)
+        original = external.read_bytes()
+        receipt, _ = MAINTAIN.parse_receipt(original)
+        archived = self.root / "inbox" / "archive" / receipt[0]["closed"][:7] / external.name
+
+        self.run_cli("run")
+
+        for note, original_note in stationary.items():
+            with self.subTest(note=note.name):
+                self.assertTrue(note.is_file())
+                self.assertEqual(note.read_bytes(), original_note)
+        self.assertFalse(external.exists())
+        self.assertEqual(archived.read_bytes(), original)
+
     def test_rehome_closed_record_after_destination_disappears(self):
         p = self.create(content="see [[project-specific evidence]]\n")
         self.close(p)
@@ -210,6 +243,31 @@ class MaintainTests(unittest.TestCase):
         before = set((self.root / "inbox").iterdir())
         self.assertNotEqual(self.run_cli("new", "ignored", check=False).returncode, 0)
         self.assertEqual(set((self.root / "inbox").iterdir()), before)
+
+    def test_new_ignored_topic_uses_shared_filename_but_private_paths_stay_ignored(self):
+        self.git("init", "-q")
+        (self.root / ".gitignore").write_bytes((SCRIPT.parent.parent / ".gitignore").read_bytes())
+        token_path = "inbox/token-refresh-01234567.md"
+        private_path = ".local/inbox/sessions/note.md"
+        self.git("check-ignore", "--no-index", "-q", "--", token_path)
+        self.git("check-ignore", "--no-index", "-q", "--", private_path)
+
+        result = self.run_cli("new", "token-refresh")
+        note, = (self.root / "inbox").glob("*.md")
+        rel = note.relative_to(self.root).as_posix()
+        self.assertRegex(note.name, r"^session-[0-9a-f]{8}\.md$")
+        self.assertIn(rel, result.stdout)
+        self.assertIn("\n\n# token-refresh\n", note.read_text(encoding="utf-8"))
+        ignored = subprocess.run(
+            ["git", "-C", str(self.root), "check-ignore", "--no-index", "-q", "--", rel],
+            capture_output=True,
+        )
+        self.assertEqual(ignored.returncode, 1)
+        private = self.root / private_path
+        private.parent.mkdir(parents=True)
+        private.write_text("private\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("close", note.name, "--to", private_path, check=False).returncode, 2)
+        self.assertEqual(private.read_text(encoding="utf-8"), "private\n")
 
     def test_clone_keeps_age_for_empty_and_nul_notes_and_literal_names(self):
         self.git("init", "-q")

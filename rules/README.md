@@ -5,7 +5,7 @@
 | 当前工作 | 查阅 |
 | --- | --- |
 | 找项目、克隆或进入工作树 | [项目导航](project-routing.md) |
-| 开发任务、批量代码取证、协调执行者 | [开发协作](development.md)及[协作偏好示例](preferences.md) |
+| 开发任务、批量代码取证、协调执行者 | 先读[开发协作](development.md)判定角色，直开会话需要按偏好派工时查[协作偏好示例](preferences.md) |
 | 准备 Git 提交，整理混合改动 | [Git 提交](git-commit.md) |
 | 代码审查、审计、核实结论 | [代码检查](code-review.md) · [审查工作流](../workflows/code-review.md) |
 | 修复问题、回归或恢复 | [故障修复](code-fix.md) |

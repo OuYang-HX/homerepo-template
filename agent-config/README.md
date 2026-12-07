@@ -15,9 +15,11 @@
 
 ## 开发派工查询
 
-从仓根运行 `python3 agent-config/development_dispatch.py --agent codex`。随模板分发的[入口配置](config/development-dispatch.json)为空，结果为 `role: router` 和 `channel: direct`。有明确派工时加 `--dispatched`，结果为 `role: worker` 和 `channel: assigned`。查询只输出决定，启动与释放会话由所用通道负责。[开发协作](../rules/development.md)
+先按[开发协作](../rules/development.md)判断角色与派工需要。需要读取当前入口的偏好时，从仓根运行 `python3 agent-config/development_dispatch.py --agent <当前 Agent ID>`。命令只读，输出 JSON：`role` 标识当前职责（`router` 或 `worker`），`channel`、`executor`、`model` 和 `effort` 用于选择执行端的启动参数。
 
-在自己的副本中可写入以下合成绑定，再用 `--agent example-router` 查看结果。请换成执行环境实际支持的入口和执行者。静态绑定可另设 `model` 和 `effort`。
+随模板分发的[入口配置](config/development-dispatch.json)为空（`{}`），直开查询结果为 `role: router` 和 `channel: direct`（由当前会话直接处理）。有明确派工时加 `--dispatched`，结果为 `role: worker` 和 `channel: assigned`（直接按原派工执行，沿用已有通道和参数）。查询只输出决定，启动与释放会话由所用通道负责。
+
+在自己的副本中可写入以下合成绑定，再用 `--agent example-router` 查看结果。请换成执行环境实际支持的入口、通道和执行者；静态绑定可按需设 `model` 和 `effort`。
 
 ```json
 {
@@ -25,7 +27,11 @@
 }
 ```
 
-已安装 development-executor 的使用者可将 `codex` 条目设为 `{"source": "development-executor"}`。查询会调用本机技能目录下的 `preference.py show`。偏好停用时直接执行，启用 Codex 执行者时沿用返回的模型和 effort，默认走原生通道，需要 Orca 时加 `--require-orca`。其他启用的执行者走 Orca。读取已配置的偏好失败时检查命令返回的错误。
+已安装 `development-executor` 的使用者可将 `codex` 条目设为 `{"source": "development-executor"}`。查询会调用本机技能目录下的 `preference.py show`：偏好停用时输出 `channel: direct`；启用 Codex 执行者时沿用返回的模型和 effort，默认走满足要求的原生子 Agent 通道，需要 Orca 能力或用户要求 Orca 时加 `--require-orca`；其他启用的执行者走 Orca，沿用其运行时参数。读取已配置的偏好失败时检查命令返回的错误。
+
+## 客户端项目标识（可选）
+
+如果使用的客户端依赖仓根 `.agents/project.json` 识别同一个项目，建议在自己的个人分支另行保存 `agent-config/project.json`（不要写入公共模板）。换机并需要沿用项目标识时，在仓库根执行 `mkdir -p .agents && cp -n agent-config/project.json .agents/project.json`，已有本机配置会保留。
 
 ## Git 全局忽略配置
 
